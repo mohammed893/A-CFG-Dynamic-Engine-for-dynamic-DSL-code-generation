@@ -70,6 +70,28 @@ _ARITH_OP_WORDS = {
 }
 
 
+def parse_datasource(raw: str) -> tuple:
+    """Split a {type:path} datasource literal's content - already stripped
+    of its surrounding braces by the lexer's t_DATASOURCE, but nothing
+    else - into its (type, path) parts, on the first colon only (so a
+    Windows path or a URL after the first colon is left alone).
+
+    Strips incidental whitespace around both parts, so a query written
+    with readability spaces inside the braces - "{ csv: path }" or
+    "{csv : path }" - resolves to the same (type, path) as the tightly
+    written "{csv:path}". Without this, t_DATASOURCE's own stripping of
+    just the outer braces (not whatever is inside them) is passed straight
+    through: " csv" is not a key any datasource registry recognizes, so
+    the query fails with a "not supported datasource type" error that
+    gives no hint the type name itself has a stray leading space.
+
+    Used by app.compiler.yacc at compile time for every SELECT/JOIN/
+    INSERT/UPDATE/DELETE datasource.
+    """
+    file_type, file_path = raw.split(":", 1)
+    return file_type.strip(), file_path.strip()
+
+
 def _arith_expr_display_name(expr) -> str:
     """Deterministic, readable auto-name for an unaliased computed column
     (SELECT's "columns : arith_expr" and GROUP BY/ORDER BY's own computed

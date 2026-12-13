@@ -172,6 +172,51 @@ def test_insert_writes_correct_values_and_no_index_column(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Whitespace inside a {type:path} datasource literal - a query written
+# with readability spaces ("{ csv: path }") must resolve to the exact
+# same (type, path) as the tightly-written form. The lexer's t_DATASOURCE
+# only strips the literal's outer braces, not whitespace inside them, so
+# without app.core.query_utils.parse_datasource stripping both halves
+# after the type:path split, a leading/trailing space here silently
+# becomes part of the type name or the path - e.g. " csv" rather than
+# "csv", which no datasource registry recognizes, so the query fails with
+# a "not supported datasource type" error that gives no hint why. A user
+# following along with this project hit exactly this typing the query
+# with spaces inside the braces, the way GUI-inserted datasource
+# placeholders are formatted.
+# ---------------------------------------------------------------------------
+
+def test_select_datasource_with_spaces_inside_braces(datasets):
+    df = run_query(f"SELECT * FROM {{ csv: {datasets['areas']} }} LIMIT 5;")
+    assert list(df.columns) == ["name", "longitude", "latitude"]
+    assert len(df) == 3
+
+
+def test_join_datasource_with_spaces_inside_braces(datasets):
+    query = (
+        f"SELECT A.name, B.temperature FROM {{ csv: {datasets['areas']} }} AS A "
+        f"JOIN {{ csv: {datasets['weather']} }} AS B ON A.name = B.name;"
+    )
+    df = run_query(query)
+    assert sorted(df["name"]) == ["Linz", "Ras Ghareb", "Wadi Araba"]
+
+
+def test_insert_datasource_with_spaces_inside_braces(tmp_path):
+    target = str(tmp_path / "insert_target_spaced.csv")
+    query = f'INSERT INTO {{ csv: {target} }} (name, age) VALUES ("Alice", 30);'
+
+    result = compile_to_python(query)
+    assert isinstance(result, Success), result.unwrap_error()
+    exec_result = execute_python_code(result.unwrap())
+    assert isinstance(exec_result, Success), exec_result.unwrap_error().message
+
+    assert os.path.exists(target)
+    written = pd.read_csv(target)
+    assert written.iloc[0]["name"] == "Alice"
+    assert int(written.iloc[0]["age"]) == 30
+
+
+# ---------------------------------------------------------------------------
 # Error handling: malformed input should fail cleanly, not crash
 # ---------------------------------------------------------------------------
 

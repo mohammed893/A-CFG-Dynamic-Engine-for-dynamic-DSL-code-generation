@@ -9,6 +9,7 @@ from app.compiler.ast_nodes import (
 )
 from app.core.errors import ParserError
 from app.etl.helpers import is_coordinate_like_column, _arith_expr_display_name
+from app.core.query_utils import parse_datasource
 
 
 start = "start"
@@ -137,11 +138,11 @@ def p_select(p):
 
     main_datasource = p[6]["datasource"]
     main_alias = p[6]["alias"]
-    file_type, file_path = main_datasource.split(":", 1)
+    file_type, file_path = parse_datasource(main_datasource)
 
     load_stmt = ""
     if p[4]:
-        load_type, load_path = p[4].split(":", 1)
+        load_type, load_path = parse_datasource(p[4])
         load_stmt = f"etl.load(transformed_data,'{load_type}','{load_path}')\n"
 
     # ---- Extract main data ----
@@ -173,7 +174,7 @@ def p_select(p):
             on_condition = join_clause['on']
 
             # Parse join datasource
-            j_type, j_path = join_ds.split(":", 1)
+            j_type, j_path = parse_datasource(join_ds)
 
             # Generate unique variable name for each join
             join_var = f"join_df_{idx}"
@@ -640,7 +641,7 @@ def p_insert(p):
     # (type, path) the same way p_select does, instead of passing the whole
     # string through as a literal path.
     datasource = str(p[3]).replace("\\", "\\\\")
-    file_type, file_path = datasource.split(":", 1)
+    file_type, file_path = parse_datasource(datasource)
 
     rows = [[_strip_string_quotes(cell) for cell in row] for row in p[6]]
 
@@ -682,7 +683,7 @@ def p_update(p):
     # complete table (every row, matched or not), not merely the changed
     # subset the way INSERT's `data` is merely the newly added subset.
     datasource = str(p[2]).replace("\\", "\\\\")
-    file_type, file_path = datasource.split(":", 1)
+    file_type, file_path = parse_datasource(datasource)
 
     assigns = [(column, _strip_string_quotes(value)) for column, value in p[4]]
     where_clause = p[5]
@@ -739,7 +740,7 @@ def p_delete(p):
     # add, so this must replace the destination's contents, not append
     # to them.
     datasource = str(p[3]).replace("\\", "\\\\")
-    file_type, file_path = datasource.split(":", 1)
+    file_type, file_path = parse_datasource(datasource)
 
     where_clause = p[4]
 
