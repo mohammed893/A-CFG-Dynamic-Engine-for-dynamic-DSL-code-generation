@@ -108,7 +108,16 @@ def _build_fake_tkinter():
 
 def install_gui_stubs():
     """Install fake customtkinter/tkinter modules in sys.modules, but only
-    for whichever of the two aren't genuinely importable here."""
+    for whichever of the two aren't genuinely importable here.
+
+    Returns True if tkinter itself had to be stubbed (no real tkinter on
+    this machine), False if the real tkinter is in use. Callers that need
+    a "master" widget to construct a frame with should check this: a bare
+    `object()` satisfies the stub (which accepts anything), but the real
+    customtkinter/tkinter constructors require an actual Tk widget with a
+    working `.tk` interpreter handle, or they fail with something like
+    `AttributeError: 'object' object has no attribute 'tk'`.
+    """
     try:
         import customtkinter  # noqa: F401
     except ImportError:
@@ -118,3 +127,5 @@ def install_gui_stubs():
         import tkinter  # noqa: F401
     except ImportError:
         sys.modules["tkinter"] = _build_fake_tkinter()
+        return True
+    return False
