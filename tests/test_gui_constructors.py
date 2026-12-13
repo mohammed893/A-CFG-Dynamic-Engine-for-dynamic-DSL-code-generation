@@ -15,7 +15,12 @@ This environment has no system tkinter, so real customtkinter can't be
 imported here; gui_stubs installs a minimal fake in its place (only when
 the real one isn't importable - see gui_stubs.py) so these tests can run
 actual GUI __init__ methods end to end instead of only checking that the
-files parse.
+files parse. On a machine with a real display and a real customtkinter
+installed (e.g. the developer's own desktop), gui_stubs leaves both
+libraries alone and these tests exercise the genuine ones instead - which
+needs a real Tk widget as "master", not a bare object(), so the module
+builds one hidden real root window below when it detects that case (and
+skips itself if even that can't be opened, e.g. no display at all).
 
 Scope: only classes whose constructors don't transitively require a
 third-party GUI library unavailable in this environment (black, tksheet,
@@ -32,9 +37,11 @@ this file to cover them too is straightforward: stub the missing package
 the same way gui_stubs.py stubs customtkinter/tkinter.
 """
 
+import pytest
+
 from gui_stubs import install_gui_stubs
 
-install_gui_stubs()
+_tkinter_is_stubbed = install_gui_stubs()
 
 from app.gui.base_frame import BaseFrame  # noqa: E402
 from app.gui.error_frame.error_frame import ErrorFrame  # noqa: E402
@@ -45,7 +52,32 @@ from app.gui.results_frame.table_result_frame.multi_selection_dropdown import ( 
 )
 
 
-FAKE_MASTER = object()
+if _tkinter_is_stubbed:
+    # The fake tkinter/customtkinter built by gui_stubs accepts (and
+    # ignores) any object as a master widget.
+    FAKE_MASTER = object()
+else:
+    # A machine with a real display and a real customtkinter installed
+    # (see gui_stubs.install_gui_stubs()'s docstring) exercises the
+    # genuine library here instead of the stub - and the genuine
+    # CTkFrame/CTkToplevel constructors need an actual Tk widget as
+    # their master (one with a working `.tk` interpreter handle), not a
+    # bare `object()`. Build one real, hidden root window and reuse it
+    # for every test in this module; skip the module instead of failing
+    # it if even that can't be created (e.g. customtkinter is installed
+    # but there is genuinely no display to open one on, such as a
+    # headless CI runner without Xvfb).
+    import tkinter
+
+    try:
+        _real_root = tkinter.Tk()
+        _real_root.withdraw()
+    except tkinter.TclError as exc:
+        pytest.skip(
+            f"real tkinter/customtkinter installed but no display available: {exc}",
+            allow_module_level=True,
+        )
+    FAKE_MASTER = _real_root
 
 
 def test_base_frame_direct_construction():
