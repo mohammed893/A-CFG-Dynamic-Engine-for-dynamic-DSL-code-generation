@@ -31,8 +31,16 @@ folium==0.20.0
 # --- Google Earth Engine ---
 earthengine-api==1.7.49
 
-# --- Images and video 
-opencv-python==5.0.0.93
+# --- Images and video
+# Pinned to the 4.x line on purpose: opencv-python's 5.x releases (5.0.0.93,
+# 5.1.0.95 - confirmed on PyPI) dropped cv2.CascadeClassifier from the
+# Python bindings entirely, which app/cv/threading_main.py needs for the
+# bird-detection pipeline. A fresh `pip install opencv-python==5.0.0.93`
+# imports fine and reports that version string, but
+# hasattr(cv2, "CascadeClassifier") is False - a silent, same-version-number
+# behavior change, not a local environment problem. 4.14.0.94 is the latest
+# 4.x release and still has it.
+opencv-python==4.14.0.94
 
 # --- AI assistant (imported at startup; needs API keys in a .env file to be used) ---
 python-dotenv==1.2.4
