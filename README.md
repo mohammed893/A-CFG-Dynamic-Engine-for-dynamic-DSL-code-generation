@@ -70,7 +70,9 @@ Every writable source (everything except the media/CV and GEE sources) can also 
 ### GUI
 
 - **Themes**: dark mode and light mode.
-- **Tabs**: write and run several queries side by side.
+- **Tabs**: write and run several queries side by side; rename and reorder them.
+- **Query files**: open, save and save-as (`.sql`), with a marker on unsaved tabs and a prompt before anything unsaved is closed.
+- **Keyboard shortcuts**: `Ctrl+O` open, `Ctrl+S` save, `Ctrl+Shift+S` save as, `Ctrl+T` new tab, `Ctrl+W` close tab; in the editor `Ctrl+A`, `Home`/`End`, `Ctrl+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo.
 - **SQL editor**: syntax highlighting plus a context-aware **autocomplete engine** — keywords, data source types, columns, join/condition hints, as you type.
 - **Generated Python view**: see (and edit) the exact `pandas` code your query compiles to before running it.
 - **Results table**: tabular view of the result, with sort, delete-column, and computed-column actions.

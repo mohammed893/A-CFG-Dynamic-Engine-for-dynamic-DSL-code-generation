@@ -19,6 +19,7 @@ class UICompiler(ctk.CTk):
         self.geometry("800x500")
         self.set_window_properties()
         self.add_children_widgets()
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def update_widgets_manual_theme(self):
         if self.vertical_tab_view.current_tab_index == -1:
@@ -41,6 +42,15 @@ class UICompiler(ctk.CTk):
         add_tab_button = ctk.CTkButton(
             self.top_frame, text="Add Tab", command=self.add_tab
         )
+        # File buttons (Ctrl+O, Ctrl+S, Ctrl+Shift+S)
+        file_buttons = [
+            ctk.CTkButton(self.top_frame, text=text, width=90, command=command)
+            for text, command in (
+                ("Open", lambda: self.vertical_tab_view.open_query_dialog()),
+                ("Save", lambda: self.vertical_tab_view.save_current()),
+                ("Save As", lambda: self.vertical_tab_view.save_current(save_as=True)),
+            )
+        ]
         # Theme toggle switch
         self.theme_switch = ctk.CTkSwitch(
             self.top_frame, text="Dark Mode", command=self.toggle_theme
@@ -50,11 +60,14 @@ class UICompiler(ctk.CTk):
         )  # Full width of the window
         self.toggle_button.pack(side="left", padx=10, pady=5)
         add_tab_button.pack(side="left", padx=5, pady=5)
+        for button in file_buttons:
+            button.pack(side="left", padx=5, pady=5)
         self.theme_switch.pack(side="left", padx=10, pady=5)
 
         # Create a vertical tab view for queries
         self.vertical_tab_view = VerticalTabView(self)
         self.vertical_tab_view.pack(fill="both", expand=True, padx=20, pady=10)
+        self.vertical_tab_view.bind_shortcuts(self)
 
     def set_window_properties(self) -> None:
         """
@@ -111,6 +124,13 @@ class UICompiler(ctk.CTk):
 
     def toggle_tabs(self):
         self.vertical_tab_view.toggle_tabs()
+        self.toggle_button.configure(
+            text="Collapse Tabs" if self.vertical_tab_view.tabs_visible else "Show Tabs"
+        )
+
+    def on_close(self):
+        if self.vertical_tab_view.confirm_exit():
+            self.destroy()
 
     def toggle_theme(self):
         current_mode = ctk.get_appearance_mode()

@@ -3,7 +3,6 @@ import os
 import sys
 import threading
 import re
-import datetime
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +35,7 @@ from app.gui.vertical_tab_view.editor_keys import (
     replace_text,
 )
 from app.gui.vertical_tab_view.query_format import format_query
+from app.gui.vertical_tab_view.query_files import read_text_file, write_query_file
 from tkinter import filedialog, messagebox
 import csv
 
@@ -43,18 +43,6 @@ import csv
 _AREA_NAME_KEYS = {"name", "area", "area name", "areaname", "site", "place", "location", "title", "id"}
 _AREA_LON_KEYS = {"longitude", "lon", "lng", "long", "x"}
 _AREA_LAT_KEYS = {"latitude", "lat", "y"}
-
-
-def _read_text_file(file_path):
-    """Read a text file whatever its encoding (Excel UTF-8 with BOM, Arabic Windows, etc.)."""
-    with open(file_path, "rb") as f:
-        raw = f.read()
-    for encoding in ("utf-8-sig", "cp1256", "cp1252"):
-        try:
-            return raw.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("latin-1")
 
 
 def _to_float(text):
@@ -72,7 +60,7 @@ def parse_areas_csv(file_path):
     name / longitude / latitude (also lon, lng, lat, ...). The name column is optional.
     Raises ValueError with a plain-English message if the file cannot be used.
     """
-    text = _read_text_file(file_path)
+    text = read_text_file(file_path)
     lines = [ln for ln in text.splitlines() if ln.strip()]
     if not lines:
         raise ValueError("The file is empty.")
@@ -126,6 +114,11 @@ def _fmt_coord(value):
 class TabContent(BaseFrame):
     def __init__(self, master: Any = None, **kwargs):
         super().__init__(master, **kwargs)
+        # The file this tab's query is saved in (None until saved or opened),
+        # its content at that moment, and who to tell when that changes.
+        self.file_path = None
+        self.saved_text = ""
+        self.on_state_change = None
         self.add_children_widget()
 
         self.sql_textbox_theme = ctk.get_appearance_mode().lower()
@@ -149,6 +142,7 @@ class TabContent(BaseFrame):
         install_editor_shortcuts(
             self.sql_textbox, on_change=self._apply_syntax_highlight
         )
+        self.sql_textbox.bind("<<Modified>>", self._on_text_modified)
 
         # Satellite selector frame
         self.satellite_frame = ctk.CTkFrame(self, fg_color="transparent")
@@ -410,113 +404,50 @@ class TabContent(BaseFrame):
         self.clipboard_append(text)
         self.update()
 
-    def _sanitize_query_filename(self, text: str) -> str:
-        text = text.strip().replace("\n", " ").replace("\r", " ")
-        text = re.sub(r"[\\/:*?\"<>|]+", "_", text)
-        text = re.sub(r"\s+", "_", text)
-        return text[:120] if len(text) > 120 else text
+    def query_text(self) -> str:
+        return self.sql_textbox.get("1.0", "end-1c")
 
-    def _get_query_save_dir(self) -> str:
-        save_dir = os.path.join(os.getcwd(), "saved_queries")
-        os.makedirs(save_dir, exist_ok=True)
-        return save_dir
+    def is_dirty(self) -> bool:
+        """True when closing this tab would lose something."""
+        if self.file_path is None:
+            return bool(self.query_text().strip())
+        return self.query_text() != self.saved_text
 
-    def _extract_gee_info(self, sql_query: str) -> tuple[str | None, str | None, str | None, str | None, str | None]:
-        # Updated pattern to match: {gee:project|dataset|start_date|end_date|lon|lat|scale}
-        pattern = re.compile(
-            r"\{gee:([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|([^}]+)\}",
-            re.IGNORECASE,
-        )
-        match = pattern.search(sql_query)
-        if not match:
-            return None, None, None, None, None
+    def is_pristine(self) -> bool:
+        """An empty tab that was never saved: safe to load a file into."""
+        return self.file_path is None and not self.query_text().strip()
 
-        project = match.group(1).strip()  # Not used in filename
-        dataset = match.group(2).strip()
-        start_date = match.group(3).strip()
-        end_date = match.group(4).strip()
-        lon = match.group(5).strip()
-        lat = match.group(6).strip()
-        return dataset, start_date, end_date, lon, lat
+    def load_query(self, file_path: str, text: str) -> None:
+        """Show the content of an opened file, discarding old results."""
+        self.sql_textbox.delete("1.0", "end")
+        self.sql_textbox.insert("1.0", text)
+        self.sql_textbox.edit_reset()  # Ctrl+Z must not empty an opened file
+        self.file_path = file_path
+        self.saved_text = self.query_text()
+        self.last_sql_query = ""
+        self.results_section.python_section.clear_code()
+        self.results_section.table_section.clear_table()
+        self.error_section.clear_error()
+        self._apply_syntax_highlight()
+        self._notify_state_change()
 
-    def _extract_select_columns(self, sql_query: str) -> str:
-        pattern = re.compile(r"SELECT\s+(.+?)\s*FROM\b", re.IGNORECASE | re.DOTALL)
-        match = pattern.search(sql_query)
-        if not match:
-            return "all"
+    def save_query(self, file_path: str) -> None:
+        text = self.query_text()
+        write_query_file(file_path, text)
+        self.file_path = file_path
+        self.saved_text = text
+        self._notify_state_change()
 
-        columns_part = match.group(1).strip()
-        if columns_part == "*":
-            return "all"
+    def _notify_state_change(self) -> None:
+        if self.on_state_change:
+            self.on_state_change()
 
-        columns = [col.strip() for col in columns_part.split(",") if col.strip()]
-        cleaned = []
-        for col in columns:
-            col = re.sub(r"\(|\)", "", col)
-            col = re.sub(r"\s+AS\s+.*", "", col, flags=re.IGNORECASE)
-            col = col.replace(".", "_")
-            col = col.replace(" ", "_")
-            cleaned.append(col)
-        if not cleaned:
-            return "all"
-
-        return "-".join(cleaned[:3])
-
-    def _build_query_filename(self, sql_query: str) -> str:
-        dataset, start_date, end_date, lon, lat = self._extract_gee_info(sql_query)
-        columns = self._extract_select_columns(sql_query)
-
-        filename_parts = ["GEE_Query"]
-
-        if dataset:
-            filename_parts.append(dataset.replace("/", "_"))
-
-        if start_date and end_date:
-            filename_parts.append(f"{start_date}_to_{end_date}")
-
-        if lon and lat:
-            # Format coordinates as Lon_Lat, round to 2 decimals
-            try:
-                lon_float = float(lon)
-                lat_float = float(lat)
-                filename_parts.append(f"{lon_float:.2f}_{lat_float:.2f}")
-            except ValueError:
-                pass  # Skip if not valid numbers
-
-        if columns and columns != "all":
-            filename_parts.append(columns)
-
-        return "_".join(filename_parts)
-
-    def _save_query_to_file(self, sql_query: str = None) -> None:
-        if sql_query is None:
-            sql_query = self.last_sql_query
-        if not sql_query:
-            return  # No query to save
-        save_dir = self._get_query_save_dir()
-        filename_fragment = self._build_query_filename(sql_query)
-        filename_fragment = self._sanitize_query_filename(filename_fragment)
-
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        if filename_fragment:
-            base_name = f"{filename_fragment}.txt"
-        else:
-            base_name = f"{timestamp}_query.txt"
-        file_path = os.path.join(save_dir, base_name)
-
-        counter = 1
-        while os.path.exists(file_path):
-            if filename_fragment:
-                file_path = os.path.join(save_dir, f"{filename_fragment}_{counter}.txt")
-            else:
-                file_path = os.path.join(save_dir, f"{timestamp}_query_{counter}.txt")
-            counter += 1
-
-        with open(file_path, "w", encoding="utf-8") as query_file:
-            query_file.write(sql_query)
-
-        # Show confirmation message with the file path
-        messagebox.showinfo("Query Saved", f"Query saved successfully to:\n{file_path}")
+    def _on_text_modified(self, _event=None) -> None:
+        # Tk raises <<Modified>> once, until the flag is reset (which raises
+        # it again, with the flag off).
+        if self.sql_textbox.edit_modified():
+            self.sql_textbox.edit_modified(False)
+            self._notify_state_change()
 
     def _on_sql_textbox_key_release(self, _event) -> None:
         """Debounce syntax highlighting to keep the editor responsive while
