@@ -103,13 +103,46 @@ a single dataset:
 {gee:<project>|[dataset1,dataset2]|<start_date>|<end_date>|<lon>|<lat>|<scale>}
 ```
 
-For an **area** (polygon) instead of a point, leave `lon`/`lat`/`scale` as
-placeholders and append an `AREA(...)` clause listing the polygon's
-vertices:
+`scale` is the **resolution** data is sampled at, in metres per pixel. It is
+not a radius: to collect over an area, use one of the forms below.
+
+#### Areas: polygons and circles
+
+Replace `lon|lat|scale` with an area. Two shapes are supported:
 
 ```
-{gee:<project>|<dataset>|<start_date>|<end_date>|_|_|_|AREA((lon1,lat1),(lon2,lat2),(lon3,lat3))}
+{gee:<project>|<dataset>|<start>|<end>|AREA((lon1,lat1),(lon2,lat2),(lon3,lat3))}
+{gee:<project>|<dataset>|<start>|<end>|CIRCLE((lon,lat), radius_in_metres)}
 ```
+
+A polygon has three or more points, always written `(longitude, latitude)`;
+the ring is closed for you.
+
+#### Named areas
+
+Define an area once, before `SELECT`, and use it by name with `AREA(name)`,
+for instance to compare two datasets over the same ground:
+
+```
+AREA farm = ((31.20,30.00), (31.30,30.00), (31.30,30.10), (31.20,30.10));
+AREA station = CIRCLE((31.25,30.05), 5000);
+
+SELECT *
+FROM {gee:my-project|ECMWF/ERA5_LAND/DAILY_AGGR|2024-01-01|2024-01-31|AREA(farm)} AS weather
+JOIN {gee:my-project|UCSB-CHG/CHIRPS/DAILY|2024-01-01|2024-01-31|AREA(farm)} AS rain
+ON weather.time == rain.time;
+```
+
+- `AREA(name)` works for circles too (`AREA(station)`).
+- Definitions belong to the query they are written in; each one ends with `;`.
+- A name is letters, digits and `_`, is case-sensitive, and cannot be a
+  keyword or an aggregation name such as `size` or `first`.
+- `area` and `circle` are not reserved words: columns may still use them.
+
+An area is sampled at 1000 m per pixel (half the radius for circles smaller
+than 2 km). To choose the resolution, keep the point fields and put it in the
+`scale` position: `...|<start>|<end>|_|_|30|AREA(farm)}`. A fine resolution
+over a large area or a long period can exceed Earth Engine's request limit.
 
 When more than one dataset is requested, each dataset's data is fetched
 concurrently (not one after another) and the results are combined
@@ -454,7 +487,8 @@ does, but don't quite:
   that actually appears in the result.
 - **One statement per query.** Each `SELECT`/`INSERT`/`UPDATE`/`DELETE`
   is compiled and run on its own — there's no `;`-separated batch of
-  several statements in one go.
+  several statements in one go. The exception is
+  [`AREA` definitions](#named-areas), which come before a `SELECT`.
 - **`COUNT(*)` is not valid** — only `SIZE(*)` accepts `*`; every other
   aggregation function needs an explicit column.
 - **Aggregating without `GROUP BY`** only works if *every* selected column

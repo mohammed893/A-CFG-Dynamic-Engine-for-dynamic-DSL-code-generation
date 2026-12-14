@@ -63,7 +63,7 @@ See **[`docs/LANGUAGE_GUIDE.md`](docs/LANGUAGE_GUIDE.md)** for the complete gram
 - **Local databases**: SQLite, MSSQL.
 - **Local flat files**: CSV, JSON, XML, Excel, HTML.
 - **Media / computer vision**: a folder of images (bird-pose detection from filenames, via OpenCV), or a video file (bird detection via a cascade classifier) — read-only sources.
-- **Remote**: Google Earth Engine — single-point or polygon (`AREA`) extraction, with **multiple datasets fetched concurrently** and auto-joined on their shared timestamp.
+- **Remote**: Google Earth Engine — single-point, polygon (`AREA`) or `CIRCLE` extraction, with areas definable once and reused by name, and with **multiple datasets fetched concurrently** and auto-joined on their shared timestamp.
 
 Every writable source (everything except the media/CV and GEE sources) can also be the target of `INSERT`, `UPDATE`, `DELETE`, or a `SELECT ... INTO`.
 

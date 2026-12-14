@@ -44,7 +44,7 @@ class GoogleEarthAPIDataCollector:
             dataset, start_date, end_date, longitude, latitude, scale
         )
 
-    def collect_area(self, dataset, start_date, end_date, coordinates):
+    def collect_area(self, dataset, start_date, end_date, coordinates, scale=1000):
         """Collect data from Earth Engine for a polygon area."""
         
         # Auto-close the ring if needed
@@ -53,10 +53,21 @@ class GoogleEarthAPIDataCollector:
         
         polygon = ee.Geometry.Polygon([coordinates])
         
-        return self.__load_area_from_dataset(dataset, start_date, end_date, polygon)
+        return self.__load_area_from_dataset(
+            dataset, start_date, end_date, polygon, scale
+        )
+
+    def collect_circle(
+        self, dataset, start_date, end_date, longitude, latitude, radius, scale
+    ):
+        """Collect data from Earth Engine for a circle of `radius` metres."""
+        circle = ee.Geometry.Point([longitude, latitude]).buffer(radius)
+        return self.__load_area_from_dataset(
+            dataset, start_date, end_date, circle, scale
+        )
     
-    def __load_area_from_dataset(self, dataset, start_date, end_date, polygon):
-        """Load any Earth Engine dataset for a polygon area."""
+    def __load_area_from_dataset(self, dataset, start_date, end_date, region, scale):
+        """Load any Earth Engine dataset for an area."""
         try:
             collection = ee.ImageCollection(dataset).filterDate(start_date, end_date)
             if collection.limit(1).size().getInfo() == 0:
@@ -70,7 +81,7 @@ class GoogleEarthAPIDataCollector:
         first_image_bands = ee.Image(collection.first()).bandNames()
         collection = collection.select(first_image_bands)
 
-        data = collection.getRegion(polygon, 1000).getInfo()
+        data = collection.getRegion(region, scale).getInfo()
         if not data or len(data) < 2:
             return pd.DataFrame()
 

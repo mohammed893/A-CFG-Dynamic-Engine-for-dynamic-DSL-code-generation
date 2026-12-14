@@ -38,11 +38,15 @@ def compile_to_python(
     """
     try:
 
+        # The lexer is shared and never resets its line counter itself, so
+        # errors used to report line numbers accumulated over every query.
+        lexer.lineno = 1
         lexer.input(query)
         # to handle when the query is only comments
         tokens_exist = any(True for _ in lexer)
         if tokens_exist:
-            parsing_result = parser.parse(query)
+            lexer.lineno = 1
+            parsing_result = parser.parse(query, lexer=lexer)
         else:
             parsing_result = ""
 
