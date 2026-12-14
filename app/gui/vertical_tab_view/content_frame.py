@@ -1,4 +1,3 @@
-import sqlparse
 import logging
 import os
 import sys
@@ -31,6 +30,12 @@ from app.gui.error_frame.error_frame import ErrorFrame
 
 from app.gui.results_frame.results_frame import ResultsFrame
 from app.gui.vertical_tab_view.sql_textbox_colorizer import Colorizer
+from app.gui.vertical_tab_view.editor_keys import (
+    UNDO_OPTIONS,
+    install_editor_shortcuts,
+    replace_text,
+)
+from app.gui.vertical_tab_view.query_format import format_query
 from tkinter import filedialog, messagebox
 import csv
 
@@ -134,10 +139,16 @@ class TabContent(BaseFrame):
 
     def add_children_widget(self):
         self.sql_textbox = ctk.CTkTextbox(
-            self, fg_color=("#ffffff", "#1e1e1e"), font=("Consolas", 24)
+            self,
+            fg_color=("#ffffff", "#1e1e1e"),
+            font=("Consolas", 24),
+            **UNDO_OPTIONS,
         )
         self._syntax_highlight_after_id = None
         self.sql_textbox.bind("<KeyRelease>", self._on_sql_textbox_key_release)
+        install_editor_shortcuts(
+            self.sql_textbox, on_change=self._apply_syntax_highlight
+        )
 
         # Satellite selector frame
         self.satellite_frame = ctk.CTkFrame(self, fg_color="transparent")
@@ -365,15 +376,12 @@ class TabContent(BaseFrame):
     def compile_sql(self):
         # Fetch SQL code from the text box
         sql_query = self.sql_textbox.get("1.0", "end-1c").strip()
-        sql_query = sqlparse.format(sql_query, reindent=True, strip_whitespace=True)
-        
+        sql_query = format_query(sql_query)
         # Store the SQL query for later use
         self.last_sql_query = sql_query
         
-        # Delete all content
-        self.sql_textbox.delete("1.0", "end")
-        # Insert text at the beginning (index "1.0")
-        self.sql_textbox.insert("1.0", sql_query)
+        # Show the tidied query, as a single step Ctrl+Z can undo
+        replace_text(self.sql_textbox, sql_query)
         Colorizer.highlight_syntax(self.sql_textbox, self.sql_textbox_theme)
         if not sql_query:
             self.results_section.python_section.clear_code()
