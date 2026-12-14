@@ -6,11 +6,6 @@ from app.gui.vertical_tab_view.content_frame import TabContent
 from app.gui.vertical_tab_view.tab_button import TabButton
 
 
-# Initialize customtkinter
-ctk.set_appearance_mode("dark")  # Modes: "System" (default), "Dark", "Light"
-ctk.set_default_color_theme("blue")  # Themes: "blue" (default), "green", "dark-blue"
-
-
 class VerticalTabView(BaseFrame):
     def __init__(self, master: Any = None, **kwargs):
         super().__init__(master, **kwargs)
