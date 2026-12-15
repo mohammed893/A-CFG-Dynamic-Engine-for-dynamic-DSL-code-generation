@@ -8,7 +8,7 @@ from app.core.logging_config import configure_logging
 logger = logging.getLogger(__name__)
 
 # Initialize customtkinter
-ctk.set_appearance_mode("Light")  # Modes: "System" (default), "Dark", "Light"
+ctk.set_appearance_mode("Dark")  # the app starts in dark mode; the switch turns it off
 ctk.set_default_color_theme("blue")  # Themes: "blue" (default), "green", "dark-blue"
 
 
@@ -45,6 +45,9 @@ class UICompiler(ctk.CTk):
         self.theme_switch = ctk.CTkSwitch(
             self.top_frame, text="Dark Mode", command=self.toggle_theme
         )
+        # Show the switch in the position matching the mode already active.
+        if ctk.get_appearance_mode() == "Dark":
+            self.theme_switch.select()
         self.top_frame.pack(
             side="top", fill="x", padx=20, pady=5
         )  # Full width of the window
