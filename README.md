@@ -73,7 +73,7 @@ Every writable source (everything except the media/CV and GEE sources) can also 
 - **Tabs**: write and run several queries side by side; rename and reorder them.
 - **Query files**: open, save and save-as (`.sql`), with a marker on unsaved tabs and a prompt before anything unsaved is closed.
 - **Keyboard shortcuts**: `Ctrl+O` open, `Ctrl+S` save, `Ctrl+Shift+S` save as, `Ctrl+T` new tab, `Ctrl+W` close tab; in the editor `Ctrl+A`, `Home`/`End`, `Ctrl+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo.
-- **SQL editor**: syntax highlighting. (A context-aware autocomplete engine exists in `app/etl/autoComplete`, but the editor does not use it yet.)
+- **SQL editor**: syntax highlighting and **autocomplete** as you type — keywords for the clause you are in, data source types, file paths, Earth Engine datasets, your defined areas, and the column names read from the files in the query. `Tab`/`Enter` accepts, `Esc` closes, `Ctrl+Space` opens it anywhere.
 - **Earth Engine helpers**: pick a satellite and put it into the query's `{gee:...}` source; load areas from a CSV (`name,longitude,latitude` — three or more rows with one name make a polygon) and insert one as a named circle or polygon.
 - **Generated Python view**: see (and edit) the exact `pandas` code your query compiles to before running it.
 - **Results table**: tabular view of the result, with sort, delete-column, and computed-column actions.
@@ -159,7 +159,7 @@ Charts via Pandas, Matplotlib, and Seaborn (line, scatter, bar, count plots, his
     │   │   ├── core.py             # extract/transform_select/join/join_multi/join_with_or/load
     │   │   ├── helpers.py          # Filtering, aggregation, GROUP/ORDER BY application
     │   │   ├── controllers.py      # compile_to_python(): the lex → parse → codegen pipeline
-    │   │   ├── autoComplete/       # Context-aware SQL autocomplete engine (not yet used by the GUI editor)
+    │   │   ├── autoComplete/       # Editor autocomplete (completion.py) and older, unused engines
     │   │   └── data/               # Per-source extractors/loaders
     │   │       ├── data_factories.py   # Registry mapping datasource type -> extractor/loader
     │   │       ├── local/               # database.py (SQLite/MSSQL), flat_data.py (CSV/JSON/XML/
