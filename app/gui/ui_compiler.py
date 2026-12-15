@@ -19,6 +19,7 @@ class UICompiler(ctk.CTk):
         self.geometry("800x500")
         self.set_window_properties()
         self.add_children_widgets()
+        self.vertical_tab_view.load_saved_queries()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def update_widgets_manual_theme(self):
