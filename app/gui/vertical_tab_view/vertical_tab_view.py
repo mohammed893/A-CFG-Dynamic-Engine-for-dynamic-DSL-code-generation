@@ -1,4 +1,6 @@
+import logging
 import os
+import re
 from tkinter import filedialog, messagebox
 from typing import Any
 import customtkinter as ctk
@@ -10,9 +12,37 @@ from app.gui.vertical_tab_view.query_files import (
     default_filename,
     read_query_file,
     save_directory,
+    saved_query_files,
 )
 from app.gui.vertical_tab_view.content_frame import TabContent
 from app.gui.vertical_tab_view.tab_button import TabButton
+
+logger = logging.getLogger(__name__)
+
+
+class PendingTab:
+    """A saved query that has its tab button but no editor yet.
+
+    Building an editor with its result views takes a noticeable fraction of a
+    second, so at startup it is done when a tab is first opened, not once for
+    every saved file.
+    """
+
+    def __init__(self, path: str, text: str):
+        self.file_path = path
+        self.text = text
+
+    def is_dirty(self) -> bool:
+        return False
+
+    def is_pristine(self) -> bool:
+        return False
+
+    def pack_forget(self) -> None:
+        pass
+
+    def destroy(self) -> None:
+        pass
 
 
 class VerticalTabView(BaseFrame):
@@ -64,6 +94,13 @@ class VerticalTabView(BaseFrame):
         if title is None:
             self._tab_counter += 1
             title = f"Query {self._tab_counter}"
+        button = self._add_button(title)
+        content = self._build_content(button)
+        self.tabs_contents.append(content)
+        self.show_tab(button.index)
+        return content
+
+    def _add_button(self, title: str) -> TabButton:
         new_tab_button = TabButton(
             self.tabs_buttons_frame,
             height=50,
@@ -85,19 +122,63 @@ class VerticalTabView(BaseFrame):
         new_tab_button.down_button.configure(
             command=lambda: self.move_tab(new_tab_button.index, 1)
         )
-        new_content_frame = TabContent(self.content_frame, fg_color="transparent")
-        new_content_frame.on_state_change = lambda: new_tab_button.set_dirty(
-            new_content_frame.is_dirty()
-        )
-        self.bind_shortcuts(new_content_frame.sql_textbox)
-        # Set the content frame reference in the tab button
-        new_tab_button.content_frame = new_content_frame
         new_tab_button.pack(fill="x", pady=5, padx=5)
         new_tab_button.pack_propagate(False)  # Prevent resizing
         self.tabs_buttons.append(new_tab_button)
-        self.tabs_contents.append(new_content_frame)
-        self.show_tab(new_tab_button.index)
-        return new_content_frame
+        return new_tab_button
+
+    def _build_content(self, button: TabButton) -> TabContent:
+        content = TabContent(self.content_frame, fg_color="transparent")
+        content.on_state_change = lambda: button.set_dirty(content.is_dirty())
+        self.bind_shortcuts(content.sql_textbox)
+        # Set the content frame reference in the tab button
+        button.content_frame = content
+        return content
+
+    def _editor(self, index: int) -> TabContent:
+        """The tab's editor, building it now if it was still pending."""
+        content = self.tabs_contents[index]
+        if isinstance(content, PendingTab):
+            pending = content
+            content = self._build_content(self.tabs_buttons[index])
+            content.load_query(pending.file_path, pending.text)
+            self.tabs_contents[index] = content
+        return content
+
+    def load_saved_queries(self) -> int:
+        """Open every query in the save folder, each in its own tab, and show
+        the first. Returns how many were opened."""
+        try:
+            paths = saved_query_files()
+        except OSError:
+            logger.exception("Could not list the saved queries")
+            return 0
+        queries = []
+        for path in paths:
+            try:
+                queries.append((path, read_query_file(path)))
+            except OSError:
+                logger.exception("Could not open saved query %s", path)
+        if not queries:
+            return 0
+
+        # The empty tab the window starts with makes way for the files.
+        if len(self.tabs_contents) == 1 and self.tabs_contents[0].is_pristine():
+            self.delete_tab(0)
+            self._tab_counter = 0
+
+        first = len(self.tabs_buttons)
+        stems = [os.path.splitext(os.path.basename(path))[0] for path, _ in queries]
+        for (path, text), stem in zip(queries, stems):
+            # a.sql next to a.txt: keep the extension to tell them apart
+            title = os.path.basename(path) if stems.count(stem) > 1 else stem
+            self._add_button(title)
+            self.tabs_contents.append(PendingTab(path, text))
+            numbered = re.fullmatch(r"Query[ _](\d+)", stem)
+            if numbered:  # "Add Tab" carries on after the highest number
+                self._tab_counter = max(self._tab_counter, int(numbered.group(1)))
+        self.show_tab(first)
+        return len(queries)
 
     @property
     def current_tab(self):
@@ -111,7 +192,7 @@ class VerticalTabView(BaseFrame):
         # Hide the current tab contents and show the selected one
         if self.current_tab_index > -1:
             self.tabs_contents[self.current_tab_index].pack_forget()
-        self.tabs_contents[index].pack(fill="both", expand=True)
+        self._editor(index).pack(fill="both", expand=True)
         # Update current tab index
         self.current_tab_index = index
         for position, button in enumerate(self.tabs_buttons):
@@ -215,8 +296,9 @@ class VerticalTabView(BaseFrame):
             messagebox.showerror("Save Query", f"Could not save the file:\n{error}")
             return False
         # Another tab that had this file open no longer matches it.
-        for other in self.tabs_contents:
+        for position, other in enumerate(self.tabs_contents):
             if other is not content and other.file_path == path:
+                other = self._editor(position)  # keeps the text it had
                 other.file_path = None
                 other._notify_state_change()
         button.update_title_and_text(os.path.splitext(os.path.basename(path))[0])
