@@ -35,6 +35,7 @@ from app.gui.vertical_tab_view.editor_keys import (
 from app.gui.vertical_tab_view.query_format import format_query
 from app.gui.vertical_tab_view.query_files import read_text_file, write_query_file
 from app.gui.vertical_tab_view.gee_metadata import extract_gee_metadata
+from app.core.error_hints import explain_empty_gee
 from app.gui.vertical_tab_view import query_edits
 from app.gui.vertical_tab_view.completion_popup import EditorCompletion
 from app.core.gee_path import Circle, Polygon
@@ -378,10 +379,21 @@ class TabContent(BaseFrame):
             # Extract and store GEE metadata if this was a GEE query
             gee_metadata = extract_gee_metadata(python_code)
             self.results_section.table_section.set_gee_metadata(gee_metadata)
+            if gee_metadata and data_frame.empty:
+                what, check = explain_empty_gee(gee_metadata)
+                self.error_section.set_error(f"{what}\n{check}")
         else:
             # Execution failed; display Python code and error in DataFrame section
             execution_error = execution_result.unwrap_error()
-            error_message = f"Python Execution Error:\n{execution_error.message}\nTraceback:\n{execution_error.code}"
+            technical = (
+                f"Python Execution Error:\n{execution_error.message}\n"
+                f"Traceback:\n{execution_error.code}"
+            )
+            explanation = getattr(execution_error, "explanation", None)
+            if explanation:
+                error_message = f"{explanation[0]}\n{explanation[1]}\n\nTechnical details:\n{technical}"
+            else:
+                error_message = technical
             self.results_section.table_section.clear_table()
             self.error_section.set_error(error_message)
 
