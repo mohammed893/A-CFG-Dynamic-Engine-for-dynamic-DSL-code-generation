@@ -93,3 +93,12 @@ def test_map_draws_the_requested_shape(shape, drawn):
     html = map_data.build_map(table(), meta, "2024-01-01", "temperature").get_root().render()
     assert drawn in html
     assert html.count("L.circleMarker(") == 2
+
+
+def test_map_tiles_work_when_opened_from_a_file():
+    # openstreetmap.org answers "403 Access blocked" to pages opened as files.
+    meta = {"latitude": 30.1, "longitude": 31.1, "coordinates": [], "radius": None}
+    html = map_data.build_map(table(), meta, "2024-01-01", "temperature").get_root().render()
+    assert "tile.openstreetmap.org" not in html
+    assert "World_Street_Map" in html and "World_Imagery" in html  # streets + satellite
+    assert "cartocdn" not in html  # needs an API key now

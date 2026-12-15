@@ -113,3 +113,23 @@ def test_new_tab_numbering_and_duplicate_names(folder, start):
     assert titles(view) == ["Query_4", "same.sql", "same.txt"]
     view.add_tab()
     assert titles(view)[-1] == "Query 5"
+
+
+def test_empty_earth_engine_result_is_explained_and_errors_are_in_plain_words(start):
+    import pandas as pd
+    from app.core.errors import PythonExecutionError
+    from app.core.result_monad import Failure, Success
+
+    view = start()
+    frame = view.current_tab
+    code = "etl.extract('gee', 'p|ECMWF/ERA5/DAILY|2024-01-01|2024-01-08|31.2|30.0|1000')"
+    frame._on_execute_finished(Success(pd.DataFrame()), code)
+    assert "no data" in frame.error_section.error
+    assert "no data after 2020-07-09" in frame.error_section.error
+
+    error = PythonExecutionError("'zzz'", code="x")
+    error.explanation = ("There is no column 'zzz' in the data.", "Did you mean 'a'?")
+    frame._on_execute_finished(Failure(error, None), "x")
+    shown = frame.error_section.label.cget("text")
+    assert shown.startswith("There is no column 'zzz'")
+    assert "Technical details" in frame.error_section.error

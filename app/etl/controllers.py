@@ -6,6 +6,7 @@ import logging
 import traceback
 from pandas import DataFrame
 
+from app.core.error_hints import explain
 from app.core.errors import CompilationError, LexerError, ParserError, PythonExecutionError
 from app.core.result_monad import Failure, Success
 
@@ -171,13 +172,12 @@ def execute_python_code(
 
     except Exception as ex:
         logger.exception("Execution of generated Python code failed")
-        return Failure(
-            PythonExecutionError(
-                message=str(ex),
-                code=python_code,
-                line=None,
-                position=None,
-            ),
-            None,
+        error = PythonExecutionError(
+            message=str(ex),
+            code=python_code,
+            line=None,
+            position=None,
         )
+        error.explanation = explain(ex, python_code)  # None if not recognised
+        return Failure(error, None)
         # return Failure(traceback.format_exc(), None)

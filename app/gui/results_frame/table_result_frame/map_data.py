@@ -78,7 +78,23 @@ def pixels(data: pd.DataFrame, date: str, variable: str, metadata: dict) -> list
 
 def build_map(data: pd.DataFrame, metadata: dict, date: str, variable: str) -> folium.Map:
     centre = [metadata["latitude"], metadata["longitude"]]
-    result = folium.Map(location=centre, zoom_start=12, tiles="OpenStreetMap")
+    # openstreetmap.org refuses tile requests from a page opened as a local
+    # file (no referrer): "403 Access blocked". Esri's public basemaps are
+    # served to such pages and need no key. CartoDB now wants an API key.
+    esri = "https://server.arcgisonline.com/ArcGIS/rest/services/{}/MapServer/tile/{{z}}/{{y}}/{{x}}"
+    result = folium.Map(location=centre, zoom_start=12, tiles=None)
+    folium.TileLayer(
+        tiles=esri.format("World_Street_Map"),
+        attr="Tiles &copy; Esri, HERE, Garmin, OpenStreetMap contributors",
+        name="Streets",
+        max_zoom=19,
+    ).add_to(result)
+    folium.TileLayer(
+        tiles=esri.format("World_Imagery"),
+        attr="Tiles &copy; Esri, Maxar, Earthstar Geographics",
+        name="Satellite",
+        max_zoom=19,
+    ).add_to(result)
 
     if metadata["coordinates"]:
         outline = [[lat, lon] for lon, lat in metadata["coordinates"]]
@@ -116,5 +132,6 @@ def build_map(data: pd.DataFrame, metadata: dict, date: str, variable: str) -> f
             ).add_to(result)
         colours.add_to(result)
 
+    folium.LayerControl(collapsed=False).add_to(result)
     plugins.Fullscreen().add_to(result)
     return result
