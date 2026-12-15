@@ -49,3 +49,20 @@ def test_query_is_still_tidied():
     assert format_query("select * from {csv:a.csv} where age == 1;") == (
         "select *\nfrom {csv:a.csv}\nwhere age == 1;"
     )
+
+
+@pytest.mark.parametrize(
+    "definitions",
+    [
+        "AREA delta = ((31,30.9),(31.2,30.9),(31.2,31.1));",
+        "/* the fields */\nAREA a = CIRCLE((31.2, 30.1), 500);\nAREA b = ((31,30),(32,30),(32,31));",
+    ],
+)
+def test_area_definitions_are_left_as_written(definitions):
+    query = (
+        definitions
+        + " select * from {gee:p|a/b|2024-01-01|2024-01-31|AREA(a)} where [x] > 1;"
+    )
+    formatted = format_query(query)
+    assert formatted.startswith(definitions + "\nselect *\nfrom {gee:")
+    assert format_query(formatted) == formatted
