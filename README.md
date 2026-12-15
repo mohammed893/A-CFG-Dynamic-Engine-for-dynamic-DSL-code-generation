@@ -71,7 +71,7 @@ Every writable source (everything except the media/CV and GEE sources) can also 
 
 - **Themes**: dark mode and light mode.
 - **Tabs**: write and run several queries side by side; rename and reorder them.
-- **Query files**: open, save and save-as (`.sql`), with a marker on unsaved tabs and a prompt before anything unsaved is closed.
+- **Query files**: open, save and save-as (`.sql`), with a marker on unsaved tabs and a prompt before anything unsaved is closed. Every `.sql`/`.txt` query in `saved_queries/` (under the folder you start the app from) opens in its own tab at startup; closing a tab does not delete its file.
 - **Keyboard shortcuts**: `Ctrl+O` open, `Ctrl+S` save, `Ctrl+Shift+S` save as, `Ctrl+T` new tab, `Ctrl+W` close tab; in the editor `Ctrl+A`, `Home`/`End`, `Ctrl+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo.
 - **SQL editor**: syntax highlighting. (A context-aware autocomplete engine exists in `app/etl/autoComplete`, but the editor does not use it yet.)
 - **Earth Engine helpers**: pick a satellite and put it into the query's `{gee:...}` source; load areas from a CSV (`name,longitude,latitude` — three or more rows with one name make a polygon) and insert one as a named circle or polygon.

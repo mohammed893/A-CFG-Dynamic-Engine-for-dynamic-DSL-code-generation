@@ -10,6 +10,8 @@ import re
 SAVE_DIRECTORY = "saved_queries"
 EXTENSION = ".sql"
 FILE_TYPES = [("Query files", "*.sql *.txt"), ("All files", "*.*")]
+QUERY_EXTENSIONS = (".sql", ".txt")
+MAX_AUTOLOAD_BYTES = 1_000_000  # anything bigger is not a hand-written query
 
 _GEE_SOURCE = re.compile(
     r"\{\s*(?:gee|google_earth_engine)\s*:\s*[^|{}]+\|([^|{}]+)\|([^|{}]+)\|([^|{}]+)\|",
@@ -43,6 +45,29 @@ def save_directory() -> str:
     path = os.path.join(os.getcwd(), SAVE_DIRECTORY)
     os.makedirs(path, exist_ok=True)
     return path
+
+
+def _natural_order(name: str):
+    """Sort "query 2" before "query 10"."""
+    return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", name.lower())]
+
+
+def saved_query_files() -> list:
+    """The queries in the save folder, in name order."""
+    folder = os.path.join(os.getcwd(), SAVE_DIRECTORY)
+    if not os.path.isdir(folder):  # nothing saved yet; do not create it here
+        return []
+    found = []
+    for name in sorted(os.listdir(folder), key=_natural_order):
+        path = os.path.join(folder, name)
+        if (
+            not name.startswith(".")
+            and name.lower().endswith(QUERY_EXTENSIONS)
+            and os.path.isfile(path)
+            and os.path.getsize(path) <= MAX_AUTOLOAD_BYTES
+        ):
+            found.append(path)
+    return found
 
 
 def _safe_name(text: str) -> str:
