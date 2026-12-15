@@ -10,6 +10,7 @@ from app.compiler.ast_nodes import (
 from app.core.errors import ParserError
 from app.etl.helpers import is_coordinate_like_column, _arith_expr_display_name
 from app.core.query_utils import parse_datasource
+from app.core.gee_path import GEE_TYPES, Circle, Polygon, resolve_areas
 
 
 start = "start"
@@ -96,11 +97,93 @@ def _to_dnf_clauses(cond):
 
 
 def p_start(p):
-    """start : select
+    """start : area_definitions select
     | insert
     | update
     | delete"""
-    p[0] = p[1]
+    p[0] = p[len(p) - 1]
+
+
+###########################
+# ==== AREA DEFINITIONS ===
+###########################
+
+# "AREA farm = ((lon,lat),(lon,lat),(lon,lat));" or
+# "AREA field = CIRCLE((lon,lat), radius_in_metres);" before a SELECT, used
+# as AREA(farm) inside a {gee:...} datasource. AREA and CIRCLE are not
+# reserved words (a column may well be called "area"), so they are matched
+# as identifiers and checked here.
+
+
+def _syntax_error(message, p, n=1):
+    return ParserError(message, p[n], p.lineno(n), p.lexpos(n))
+
+
+def p_area_definitions_empty(p):
+    "area_definitions : empty"
+    # Reduced once at the start of every SELECT, so no definition can leak
+    # from one query into the next.
+    p.parser.areas = {}
+
+
+def p_area_definitions(p):
+    "area_definitions : area_definitions area_definition"
+
+
+def p_area_definition(p):
+    "area_definition : SIMPLE_COLNAME SIMPLE_COLNAME EQUAL area_shape SIMICOLON"
+    if p[1].lower() != "area":
+        raise _syntax_error(
+            f"Syntax error at '{p[1]}': expected SELECT, or AREA name = ...;", p
+        )
+    name = p[2]
+    if name in p.parser.areas:
+        raise _syntax_error(f"Area '{name}' is defined twice.", p, 2)
+    p.parser.areas[name] = p[4]
+
+
+def p_area_shape_polygon(p):
+    "area_shape : LPAREN area_points RPAREN"
+    try:
+        p[0] = Polygon(tuple(p[2]))
+    except ValueError as error:
+        raise _syntax_error(str(error), p)
+
+
+def p_area_shape_circle(p):
+    "area_shape : SIMPLE_COLNAME LPAREN area_point COMMA NUMBER RPAREN"
+    if p[1].lower() != "circle":
+        raise _syntax_error(
+            f"Syntax error at '{p[1]}': an area is a list of points or "
+            "CIRCLE((lon,lat), radius).",
+            p,
+        )
+    try:
+        p[0] = Circle(p[3][0], p[3][1], float(p[5]))
+    except ValueError as error:
+        raise _syntax_error(str(error), p)
+
+
+def p_area_points(p):
+    """area_points : area_point
+    | area_points COMMA area_point"""
+    p[0] = [p[1]] if len(p) == 2 else p[1] + [p[3]]
+
+
+def p_area_point(p):
+    "area_point : LPAREN NUMBER COMMA NUMBER RPAREN"
+    p[0] = (float(p[2]), float(p[4]))
+
+
+def _resolve_datasource(p, datasource):
+    """parse_datasource(), plus area names replaced in a gee path."""
+    file_type, file_path = parse_datasource(datasource)
+    if file_type.lower() in GEE_TYPES:
+        try:
+            file_path = resolve_areas(file_path, p.parser.areas)
+        except ValueError as error:
+            raise ParserError(str(error), datasource, p.lineno(1), p.lexpos(1))
+    return file_type, file_path
 
 
 def p_empty(p):
@@ -109,6 +192,14 @@ def p_empty(p):
 
 
 def p_error(p):
+    if p is None:  # the query ran out before the statement was complete
+        raise ParserError(
+            "Syntax error: the query ends too early. Is a ';' missing at the "
+            "end, or the SELECT after the AREA definitions?",
+            None,
+            None,
+            None,
+        )
     value, line_number, position = p.value, p.lineno, p.lexpos
     raise ParserError(
         f"Syntax error at token '{value}' on line {line_number}, position {position}.",
@@ -138,7 +229,7 @@ def p_select(p):
 
     main_datasource = p[6]["datasource"]
     main_alias = p[6]["alias"]
-    file_type, file_path = parse_datasource(main_datasource)
+    file_type, file_path = _resolve_datasource(p, main_datasource)
 
     load_stmt = ""
     if p[4]:
@@ -174,7 +265,7 @@ def p_select(p):
             on_condition = join_clause['on']
 
             # Parse join datasource
-            j_type, j_path = parse_datasource(join_ds)
+            j_type, j_path = _resolve_datasource(p, join_ds)
 
             # Generate unique variable name for each join
             join_var = f"join_df_{idx}"

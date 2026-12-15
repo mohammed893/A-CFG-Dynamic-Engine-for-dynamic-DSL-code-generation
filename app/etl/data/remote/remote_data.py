@@ -1,10 +1,14 @@
 from concurrent.futures import ThreadPoolExecutor
 from pandas import DataFrame
+from app.core.gee_path import Circle, area_reference, parse_gee_path
 from app.etl.data.base_data_types import IExtractor, FieldPathBase
 from app.etl.data.remote.gee.google_earth_api_data_collector import (
     GoogleEarthAPIDataCollector,
 )
-import re
+
+
+#: Sampling resolution, in metres, of an area query that does not give one.
+DEFAULT_AREA_SCALE = 1000
 
 
 def _fetch_all(fetch_one, items):
@@ -39,142 +43,61 @@ class GEEDataExtractor(FieldPathBase, IExtractor):
     def __init__(self, path: str):
         FieldPathBase.__init__(self, path)
 
-    def _parse_path(self, path: str):
-        path = path.strip()
-
-        # remove optional wrapper {}
-        if path.startswith("{") and path.endswith("}"):
-            path = path[1:-1]
-
-        # Split by pipe: project|dataset|start|end|lon|lat|scale
-        parts = path.split("|")
-
-        if len(parts) < 7:
-            raise ValueError(
-                f"Expected at least 7 parts "
-                f"(project|dataset|start|end|lon|lat|scale), "
-                f"got {len(parts)}: {parts}"
-            )
-
-        project = parts[0]
-        dataset_block = parts[1]
-        start = parts[2]
-        end = parts[3]
-        lon = parts[4]
-        lat = parts[5]
-        scale = parts[6]
-
-        # Support multiple datasets:
-        # [dataset1,dataset2,dataset3]
-        if dataset_block.startswith("[") and dataset_block.endswith("]"):
-            datasets = [
-                d.strip()
-                for d in dataset_block[1:-1].split(",")
-                if d.strip()
-            ]
-        else:
-            datasets = [dataset_block.strip()]
-
-        return project, datasets, start, end, lon, lat, scale
-
     def extract(self) -> DataFrame:
-        full_path = self.path.strip()
+        source = parse_gee_path(self.path)
+        shape = source.shape
+        datasets = list(source.datasets)
 
-        # ---------------------------------------------------
-        # AREA((lon,lat),(lon,lat),...)
-        # ---------------------------------------------------
-        area_match = re.search(r"AREA\(\((.+)\)\)", full_path)
-
-        if area_match:
-            # Extract everything before AREA(...)
-            before_area = full_path[: area_match.start()].strip("|")
-
-            (
-                project,
-                datasets,
-                start,
-                end,
-                _,
-                _,
-                _,
-            ) = self._parse_path(before_area)
-
-            collector = GoogleEarthAPIDataCollector(projectname=project)
-
-            # Parse polygon coordinates
-            coord_str = area_match.group(1)
-
-            pairs = re.findall(
-                r"([\d.+-]+)\s*,\s*([\d.+-]+)",
-                coord_str,
-            )
-
-            coords = [
-                [float(lon), float(lat)]
-                for lon, lat in pairs
-            ]
-
-            dfs = _fetch_all(
-                lambda dataset: collector.collect_area(
-                    dataset=dataset,
-                    start_date=start,
-                    end_date=end,
-                    coordinates=coords,
-                ),
-                datasets,
-            )
-
-            if len(dfs) == 1:
-                return dfs[0]
-
-            # Auto join multiple area datasets
-            from app.etl.core import join
-
-            result = dfs[0]
-
-            for df in dfs[1:]:
-                result = join(
-                    result,
-                    df,
-                    "time",
-                    "time",
-                    how="outer",
+        if shape is None:
+            # A single point
+            collector = GoogleEarthAPIDataCollector(projectname=source.project)
+            longitude, latitude = float(source.lon), float(source.lat)
+            if source.scale is None:
+                raise ValueError(
+                    "A point query needs a positive scale (resolution in metres)."
                 )
 
-            return result
+            def fetch(dataset):
+                return collector.collect(
+                    dataset=dataset,
+                    start_date=source.start,
+                    end_date=source.end,
+                    longitude=longitude,
+                    latitude=latitude,
+                    scale=source.scale,
+                )
 
-        # ---------------------------------------------------
-        # NORMAL POINT EXTRACTION
-        # ---------------------------------------------------
-        (
-            project,
-            datasets,
-            start,
-            end,
-            lon,
-            lat,
-            scale,
-        ) = self._parse_path(full_path)
+        elif isinstance(shape, Circle):
+            collector = GoogleEarthAPIDataCollector(projectname=source.project)
+            # Sample small circles finely enough to get some pixels inside.
+            scale = source.scale or min(DEFAULT_AREA_SCALE, shape.radius / 2)
 
-        collector = GoogleEarthAPIDataCollector(projectname=project)
+            def fetch(dataset):
+                return collector.collect_circle(
+                    dataset=dataset,
+                    start_date=source.start,
+                    end_date=source.end,
+                    longitude=shape.lon,
+                    latitude=shape.lat,
+                    radius=shape.radius,
+                    scale=scale,
+                )
 
-        # Known-issue fix: collect()'s old signature had no `dataset`
-        # parameter at all, so this keyword-argument call always raised a
-        # TypeError before ever reaching Earth Engine. `dataset=` (not the
-        # old `satellite=`) to match collect_area()'s own parameter name
-        # just below, now that both route through the same generic,
-        # arbitrary-dataset loader.
-        dfs = _fetch_all(
-            lambda dataset: collector.collect(
-                dataset=dataset,
-                start_date=start,
-                end_date=end,
-                longitude=float(lon),
-                latitude=float(lat),
-                scale=float(scale),
-            ),
-            datasets,
-        )
+        else:
+            if area_reference(self.path):
+                raise ValueError("AREA(name) only works inside a compiled query.")
+            collector = GoogleEarthAPIDataCollector(projectname=source.project)
+
+            def fetch(dataset):
+                return collector.collect_area(
+                    dataset=dataset,
+                    start_date=source.start,
+                    end_date=source.end,
+                    coordinates=[list(point) for point in shape.points],
+                    scale=source.scale or DEFAULT_AREA_SCALE,
+                )
+
+        dfs = _fetch_all(fetch, datasets)
 
         # Single dataset
         if len(dfs) == 1:

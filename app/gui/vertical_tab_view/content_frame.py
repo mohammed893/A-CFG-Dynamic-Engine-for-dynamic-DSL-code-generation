@@ -1,10 +1,7 @@
-import sqlparse
 import logging
 import os
 import sys
 import threading
-import re
-import datetime
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +17,6 @@ except ImportError:
 
 from typing import Any
 import customtkinter as ctk
-import re
 
 from app.gui.base_frame import BaseFrame
 
@@ -31,6 +27,16 @@ from app.gui.error_frame.error_frame import ErrorFrame
 
 from app.gui.results_frame.results_frame import ResultsFrame
 from app.gui.vertical_tab_view.sql_textbox_colorizer import Colorizer
+from app.gui.vertical_tab_view.editor_keys import (
+    UNDO_OPTIONS,
+    install_editor_shortcuts,
+    replace_text,
+)
+from app.gui.vertical_tab_view.query_format import format_query
+from app.gui.vertical_tab_view.query_files import read_text_file, write_query_file
+from app.gui.vertical_tab_view.gee_metadata import extract_gee_metadata
+from app.gui.vertical_tab_view import query_edits
+from app.core.gee_path import Circle, Polygon
 from tkinter import filedialog, messagebox
 import csv
 
@@ -38,18 +44,6 @@ import csv
 _AREA_NAME_KEYS = {"name", "area", "area name", "areaname", "site", "place", "location", "title", "id"}
 _AREA_LON_KEYS = {"longitude", "lon", "lng", "long", "x"}
 _AREA_LAT_KEYS = {"latitude", "lat", "y"}
-
-
-def _read_text_file(file_path):
-    """Read a text file whatever its encoding (Excel UTF-8 with BOM, Arabic Windows, etc.)."""
-    with open(file_path, "rb") as f:
-        raw = f.read()
-    for encoding in ("utf-8-sig", "cp1256", "cp1252"):
-        try:
-            return raw.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("latin-1")
 
 
 def _to_float(text):
@@ -63,11 +57,14 @@ def parse_areas_csv(file_path):
     """
     Read an areas CSV. Returns (areas, skipped_messages).
     areas = {name: {"longitude": float, "latitude": float}}
+    Three or more rows sharing a name are the corners of one polygon; that
+    area then also has "points": [(lon, lat), ...] and its coordinates are
+    their average.
     Accepts , ; tab or | separators, any capitalisation, and the column names
     name / longitude / latitude (also lon, lng, lat, ...). The name column is optional.
     Raises ValueError with a plain-English message if the file cannot be used.
     """
-    text = _read_text_file(file_path)
+    text = read_text_file(file_path)
     lines = [ln for ln in text.splitlines() if ln.strip()]
     if not lines:
         raise ValueError("The file is empty.")
@@ -92,7 +89,7 @@ def parse_areas_csv(file_path):
             "Columns found: " + ", ".join(h or "(blank)" for h in header)
         )
 
-    areas, skipped = {}, []
+    rows_read, skipped = [], []  # rows_read: (name or "", lon, lat)
     for line_no, row in enumerate(rows[1:], start=2):
         try:
             lon = _to_float(row[i_lon])
@@ -104,23 +101,59 @@ def parse_areas_csv(file_path):
             skipped.append(f"Row {line_no}: coordinates out of range (are longitude and latitude swapped?)")
             continue
         name = row[i_name].strip() if i_name is not None and i_name < len(row) else ""
+        rows_read.append((name, lon, lat))
+
+    by_name = {}
+    for name, lon, lat in rows_read:
+        by_name.setdefault(name, []).append((lon, lat))
+
+    areas = {}
+
+    def add(name, info):
         name = name or f"Area {len(areas) + 1}"
         base, n = name, 2
         while name in areas:
             name, n = f"{base} ({n})", n + 1
-        areas[name] = {"longitude": lon, "latitude": lat}
+        areas[name] = info
+
+    for name, lon, lat in rows_read:
+        points = by_name[name]
+        if name and len(set(points)) >= 3:
+            if name not in areas:
+                add(name, {
+                    "longitude": sum(p[0] for p in points) / len(points),
+                    "latitude": sum(p[1] for p in points) / len(points),
+                    "points": points,
+                })
+        else:
+            add(name, {"longitude": lon, "latitude": lat})
     if not areas:
         raise ValueError("No usable rows were found.\n\n" + "\n".join(skipped[:8]))
     return areas, skipped
 
 
-def _fmt_coord(value):
-    return f"{value:.6f}".rstrip("0").rstrip(".")
+#: label in the dropdown -> (dataset id, start and end date of a sample query)
+SATELLITES = {
+    "ERA5 Daily (to Jul 2020)": ("ECMWF/ERA5/DAILY", "2020-01-01", "2020-01-31"),
+    "ERA5 Land Daily": ("ECMWF/ERA5_LAND/DAILY_AGGR", "2024-01-01", "2024-01-31"),
+    "Sentinel-2": ("COPERNICUS/S2_SR_HARMONIZED", "2024-01-01", "2024-01-31"),
+    "Landsat 8": ("LANDSAT/LC08/C02/T1_L2", "2024-01-01", "2024-01-31"),
+    "SMAP (Dec 2023 on)": ("NASA/SMAP/SPL3SMP_E/006", "2024-01-01", "2024-01-31"),
+    "SMAP (to Dec 2023)": ("NASA/SMAP/SPL3SMP_E/005", "2023-01-01", "2023-01-31"),
+    "CHIRPS": ("UCSB-CHG/CHIRPS/DAILY", "2024-01-01", "2024-01-31"),
+}
+
+DEFAULT_RADIUS_M = "5000"
 
 
 class TabContent(BaseFrame):
     def __init__(self, master: Any = None, **kwargs):
         super().__init__(master, **kwargs)
+        # The file this tab's query is saved in (None until saved or opened),
+        # its content at that moment, and who to tell when that changes.
+        self.file_path = None
+        self.saved_text = ""
+        self.on_state_change = None
         self.add_children_widget()
 
         self.sql_textbox_theme = ctk.get_appearance_mode().lower()
@@ -134,10 +167,17 @@ class TabContent(BaseFrame):
 
     def add_children_widget(self):
         self.sql_textbox = ctk.CTkTextbox(
-            self, fg_color=("#ffffff", "#1e1e1e"), font=("Consolas", 24)
+            self,
+            fg_color=("#ffffff", "#1e1e1e"),
+            font=("Consolas", 24),
+            **UNDO_OPTIONS,
         )
         self._syntax_highlight_after_id = None
         self.sql_textbox.bind("<KeyRelease>", self._on_sql_textbox_key_release)
+        install_editor_shortcuts(
+            self.sql_textbox, on_change=self._apply_syntax_highlight
+        )
+        self.sql_textbox.bind("<<Modified>>", self._on_text_modified)
 
         # Satellite selector frame
         self.satellite_frame = ctk.CTkFrame(self, fg_color="transparent")
@@ -148,20 +188,12 @@ class TabContent(BaseFrame):
             font=("Consolas", 14, "bold")
         )
 
-        self.satellites = {
-            "ERA5 Daily": "ECMWF/ERA5/DAILY",
-            "ERA5 Land Daily": "ECMWF/ERA5_LAND/DAILY_AGGR",
-            "Sentinel-2": "COPERNICUS/S2_SR_HARMONIZED",
-            "Landsat 8": "LANDSAT/LC08/C01/T1_SR",
-            "SMAP": "NASA/SMAP/SPL3SMP_E/005",
-            "CHIRPS": "UCSB-CHG/CHIRPS/DAILY",
-        }
-
         self.satellite_dropdown = ctk.CTkComboBox(
             self.satellite_frame,
-            values=list(self.satellites.keys()),
+            values=list(SATELLITES),
             command=self.on_satellite_selected,
             width=220,
+            state="readonly",
         )
         self.satellite_dropdown.set("Select Satellite...")
 
@@ -203,6 +235,7 @@ class TabContent(BaseFrame):
             self.area_frame,
             values=["No areas loaded..."],
             width=200,
+            state="readonly",
         )
         self.area_dropdown.set("No areas loaded...")
 
@@ -212,6 +245,14 @@ class TabContent(BaseFrame):
             width=150,
         )
         self.area_mode.set("Polygon")
+
+        # Circle radius; for Polygon mode on a single-point area, half the
+        # side of the square drawn around it.
+        self.radius_label = ctk.CTkLabel(
+            self.area_frame, text="Radius (m):", font=("Consolas", 12)
+        )
+        self.radius_entry = ctk.CTkEntry(self.area_frame, width=70, height=28)
+        self.radius_entry.insert(0, DEFAULT_RADIUS_M)
 
         self.insert_area_btn = ctk.CTkButton(
             self.area_frame,
@@ -259,8 +300,9 @@ class TabContent(BaseFrame):
         self.satellite_frame.pack(fill="x", padx=10, pady=(5, 0))
         self.satellite_label.pack(side="left", padx=5)
         self.satellite_dropdown.pack(side="left", padx=5)
-        self.satellite_id_label.pack(side="left", padx=5)
         self.insert_satellite_btn.pack(side="left", padx=5)
+        # after the button, so the button does not move when the id appears
+        self.satellite_id_label.pack(side="left", padx=5)
 
         # Pack area frame
         self.area_frame.pack(fill="x", padx=10, pady=(2, 0))
@@ -268,6 +310,8 @@ class TabContent(BaseFrame):
         self.load_areas_btn.pack(side="left", padx=5)
         self.area_dropdown.pack(side="left", padx=5)
         self.area_mode.pack(side="left", padx=5)
+        self.radius_label.pack(side="left", padx=(5, 2))
+        self.radius_entry.pack(side="left", padx=(0, 5))
         self.insert_area_btn.pack(side="left", padx=5)
 
         # Pack rest
@@ -279,36 +323,6 @@ class TabContent(BaseFrame):
         self.results_section.pack_propagate(False)
         self.error_section.pack(fill="x", pady=5, padx=10)
         self.error_section.pack_propagate(False)
-
-    def extract_gee_metadata(self, sql: str):
-        if not sql:
-            return None
-
-        pattern = re.compile(
-            r'\{gee:([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|([^}]+)\}',
-            re.IGNORECASE
-        )
-
-        matches = pattern.findall(sql)
-        if not matches:
-            return None
-
-        try:
-            datasets = []
-            for match in matches:
-                datasets.append({
-                    "project": match[0],
-                    "dataset": match[1],
-                    "start_date": match[2],
-                    "end_date": match[3],
-                    "longitude": float(match[4]),
-                    "latitude": float(match[5]),
-                    "scale": float(match[6]),
-                })
-            return datasets if datasets else None
-        except Exception:
-            logger.exception("Error extracting GEE metadata")
-            return None
 
     def execute_python(self):
         # Fetch Python code from the text box
@@ -333,11 +347,13 @@ class TabContent(BaseFrame):
 
         def run_in_background():
             execution_result = execute_python_code(python_code)
-            self.after(0, lambda: self._on_execute_finished(execution_result))
+            self.after(
+                0, lambda: self._on_execute_finished(execution_result, python_code)
+            )
 
         threading.Thread(target=run_in_background, daemon=True).start()
 
-    def _on_execute_finished(self, execution_result):
+    def _on_execute_finished(self, execution_result, python_code=""):
         # This runs back on the main thread (via self.after above). The frame
         # may have been destroyed (e.g. the user switched/closed tabs) while
         # the background execution was still running, so guard against
@@ -349,11 +365,14 @@ class TabContent(BaseFrame):
         if isinstance(execution_result, Success):
             # Execution succeeded; display Python code and DataFrame results
             data_frame = execution_result.unwrap()
-            self.results_section.table_section.set_table(data_frame)
             self.error_section.clear_error()
+            if data_frame is None:  # INSERT writes and returns no table
+                self.results_section.table_section.clear_table()
+                return
+            self.results_section.table_section.set_table(data_frame)
 
             # Extract and store GEE metadata if this was a GEE query
-            gee_metadata = self.extract_gee_metadata(self.last_sql_query)
+            gee_metadata = extract_gee_metadata(python_code)
             self.results_section.table_section.set_gee_metadata(gee_metadata)
         else:
             # Execution failed; display Python code and error in DataFrame section
@@ -365,15 +384,12 @@ class TabContent(BaseFrame):
     def compile_sql(self):
         # Fetch SQL code from the text box
         sql_query = self.sql_textbox.get("1.0", "end-1c").strip()
-        sql_query = sqlparse.format(sql_query, reindent=True, strip_whitespace=True)
-        
+        sql_query = format_query(sql_query)
         # Store the SQL query for later use
         self.last_sql_query = sql_query
         
-        # Delete all content
-        self.sql_textbox.delete("1.0", "end")
-        # Insert text at the beginning (index "1.0")
-        self.sql_textbox.insert("1.0", sql_query)
+        # Show the tidied query, as a single step Ctrl+Z can undo
+        replace_text(self.sql_textbox, sql_query)
         Colorizer.highlight_syntax(self.sql_textbox, self.sql_textbox_theme)
         if not sql_query:
             self.results_section.python_section.clear_code()
@@ -402,113 +418,50 @@ class TabContent(BaseFrame):
         self.clipboard_append(text)
         self.update()
 
-    def _sanitize_query_filename(self, text: str) -> str:
-        text = text.strip().replace("\n", " ").replace("\r", " ")
-        text = re.sub(r"[\\/:*?\"<>|]+", "_", text)
-        text = re.sub(r"\s+", "_", text)
-        return text[:120] if len(text) > 120 else text
+    def query_text(self) -> str:
+        return self.sql_textbox.get("1.0", "end-1c")
 
-    def _get_query_save_dir(self) -> str:
-        save_dir = os.path.join(os.getcwd(), "saved_queries")
-        os.makedirs(save_dir, exist_ok=True)
-        return save_dir
+    def is_dirty(self) -> bool:
+        """True when closing this tab would lose something."""
+        if self.file_path is None:
+            return bool(self.query_text().strip())
+        return self.query_text() != self.saved_text
 
-    def _extract_gee_info(self, sql_query: str) -> tuple[str | None, str | None, str | None, str | None, str | None]:
-        # Updated pattern to match: {gee:project|dataset|start_date|end_date|lon|lat|scale}
-        pattern = re.compile(
-            r"\{gee:([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|([^}]+)\}",
-            re.IGNORECASE,
-        )
-        match = pattern.search(sql_query)
-        if not match:
-            return None, None, None, None, None
+    def is_pristine(self) -> bool:
+        """An empty tab that was never saved: safe to load a file into."""
+        return self.file_path is None and not self.query_text().strip()
 
-        project = match.group(1).strip()  # Not used in filename
-        dataset = match.group(2).strip()
-        start_date = match.group(3).strip()
-        end_date = match.group(4).strip()
-        lon = match.group(5).strip()
-        lat = match.group(6).strip()
-        return dataset, start_date, end_date, lon, lat
+    def load_query(self, file_path: str, text: str) -> None:
+        """Show the content of an opened file, discarding old results."""
+        self.sql_textbox.delete("1.0", "end")
+        self.sql_textbox.insert("1.0", text)
+        self.sql_textbox.edit_reset()  # Ctrl+Z must not empty an opened file
+        self.file_path = file_path
+        self.saved_text = self.query_text()
+        self.last_sql_query = ""
+        self.results_section.python_section.clear_code()
+        self.results_section.table_section.clear_table()
+        self.error_section.clear_error()
+        self._apply_syntax_highlight()
+        self._notify_state_change()
 
-    def _extract_select_columns(self, sql_query: str) -> str:
-        pattern = re.compile(r"SELECT\s+(.+?)\s*FROM\b", re.IGNORECASE | re.DOTALL)
-        match = pattern.search(sql_query)
-        if not match:
-            return "all"
+    def save_query(self, file_path: str) -> None:
+        text = self.query_text()
+        write_query_file(file_path, text)
+        self.file_path = file_path
+        self.saved_text = text
+        self._notify_state_change()
 
-        columns_part = match.group(1).strip()
-        if columns_part == "*":
-            return "all"
+    def _notify_state_change(self) -> None:
+        if self.on_state_change:
+            self.on_state_change()
 
-        columns = [col.strip() for col in columns_part.split(",") if col.strip()]
-        cleaned = []
-        for col in columns:
-            col = re.sub(r"\(|\)", "", col)
-            col = re.sub(r"\s+AS\s+.*", "", col, flags=re.IGNORECASE)
-            col = col.replace(".", "_")
-            col = col.replace(" ", "_")
-            cleaned.append(col)
-        if not cleaned:
-            return "all"
-
-        return "-".join(cleaned[:3])
-
-    def _build_query_filename(self, sql_query: str) -> str:
-        dataset, start_date, end_date, lon, lat = self._extract_gee_info(sql_query)
-        columns = self._extract_select_columns(sql_query)
-
-        filename_parts = ["GEE_Query"]
-
-        if dataset:
-            filename_parts.append(dataset.replace("/", "_"))
-
-        if start_date and end_date:
-            filename_parts.append(f"{start_date}_to_{end_date}")
-
-        if lon and lat:
-            # Format coordinates as Lon_Lat, round to 2 decimals
-            try:
-                lon_float = float(lon)
-                lat_float = float(lat)
-                filename_parts.append(f"{lon_float:.2f}_{lat_float:.2f}")
-            except ValueError:
-                pass  # Skip if not valid numbers
-
-        if columns and columns != "all":
-            filename_parts.append(columns)
-
-        return "_".join(filename_parts)
-
-    def _save_query_to_file(self, sql_query: str = None) -> None:
-        if sql_query is None:
-            sql_query = self.last_sql_query
-        if not sql_query:
-            return  # No query to save
-        save_dir = self._get_query_save_dir()
-        filename_fragment = self._build_query_filename(sql_query)
-        filename_fragment = self._sanitize_query_filename(filename_fragment)
-
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        if filename_fragment:
-            base_name = f"{filename_fragment}.txt"
-        else:
-            base_name = f"{timestamp}_query.txt"
-        file_path = os.path.join(save_dir, base_name)
-
-        counter = 1
-        while os.path.exists(file_path):
-            if filename_fragment:
-                file_path = os.path.join(save_dir, f"{filename_fragment}_{counter}.txt")
-            else:
-                file_path = os.path.join(save_dir, f"{timestamp}_query_{counter}.txt")
-            counter += 1
-
-        with open(file_path, "w", encoding="utf-8") as query_file:
-            query_file.write(sql_query)
-
-        # Show confirmation message with the file path
-        messagebox.showinfo("Query Saved", f"Query saved successfully to:\n{file_path}")
+    def _on_text_modified(self, _event=None) -> None:
+        # Tk raises <<Modified>> once, until the flag is reset (which raises
+        # it again, with the flag off).
+        if self.sql_textbox.edit_modified():
+            self.sql_textbox.edit_modified(False)
+            self._notify_state_change()
 
     def _on_sql_textbox_key_release(self, _event) -> None:
         """Debounce syntax highlighting to keep the editor responsive while
@@ -530,16 +483,40 @@ class TabContent(BaseFrame):
         Colorizer.highlight_syntax(self.sql_textbox, theme)
 
     def on_satellite_selected(self, selected_name):
-        dataset_id = self.satellites.get(selected_name, "")
+        dataset_id = SATELLITES.get(selected_name, ("",))[0]
         self.satellite_id_label.configure(text=dataset_id)
 
+    def _cursor_offset(self) -> int:
+        return len(self.sql_textbox.get("1.0", "insert"))
+
+    def _apply_query_edit(self, new_query: str, cursor: int) -> None:
+        """Show a button's change to the query as one undoable step."""
+        replace_text(self.sql_textbox, new_query)
+        self.sql_textbox.mark_set("insert", f"1.0 + {cursor} chars")
+        self.sql_textbox.see("insert")
+        self._apply_syntax_highlight()
+        self.sql_textbox.focus_set()
+
     def insert_satellite_into_query(self):
-        selected_name = self.satellite_dropdown.get()
-        dataset_id = self.satellites.get(selected_name, "")
-        if not dataset_id:
+        selected = SATELLITES.get(self.satellite_dropdown.get())
+        if not selected:
+            messagebox.showinfo("Insert into Query", "Choose a satellite from the list first.")
             return
-        self.sql_textbox.insert("insert", dataset_id)
-        Colorizer.highlight_syntax(self.sql_textbox, self.sql_textbox_theme)
+        dataset_id, start, end = selected
+        query, cursor = self.query_text(), self._cursor_offset()
+        try:
+            edited = query_edits.set_dataset(query, cursor, dataset_id)
+        except query_edits.AmbiguousSource as error:
+            messagebox.showinfo("Insert into Query", str(error))
+            return
+        if edited is None and not query.strip():
+            edited = query_edits.with_template(query, cursor, dataset_id, start, end)
+        if edited is None:  # no Earth Engine source yet: paste the id itself
+            edited = (
+                query[:cursor] + dataset_id + query[cursor:],
+                cursor + len(dataset_id),
+            )
+        self._apply_query_edit(*edited)
 
     def load_areas_csv(self):
         file_path = filedialog.askopenfilename(
@@ -558,34 +535,50 @@ class TabContent(BaseFrame):
         self.area_dropdown.configure(values=names)
         self.area_dropdown.set(names[0])
         message = f"Loaded {len(names)} area(s)."
+        polygons = sum("points" in area for area in areas.values())
+        if polygons:
+            message += f"\nPolygons built from rows that share a name: {polygons}."
         if skipped:
             message += "\n\nSkipped rows:\n" + "\n".join(skipped[:8])
         messagebox.showinfo("Load Areas CSV", message)
 
+    def _shape_for(self, area):
+        """The Circle or Polygon the current settings describe for an area."""
+        if self.area_mode.get() == "Polygon" and "points" in area:
+            return Polygon(tuple(area["points"]))
+        try:
+            radius = _to_float(self.radius_entry.get())
+        except ValueError:
+            radius = 0
+        if not radius > 0:
+            raise ValueError("Radius (m) must be a positive number of metres.")
+        if self.area_mode.get() == "Circle":
+            return Circle(area["longitude"], area["latitude"], radius)
+        return query_edits.square_around(area["longitude"], area["latitude"], radius)
+
     def insert_area_into_query(self):
-        area = self.areas_data.get(self.area_dropdown.get())
+        selected = self.area_dropdown.get()
+        area = self.areas_data.get(selected)
         if not area:
             messagebox.showinfo(
                 "Insert Area",
                 "Click 'Load Areas CSV' first, then choose an area from the list."
             )
             return
-        if self.area_mode.get() == "Circle":
-            messagebox.showwarning(
-                "Circle is not supported yet",
-                "Single-point (Circle) queries do not work yet. Please choose Polygon."
-            )
+        try:
+            shape = self._shape_for(area)
+        except ValueError as error:
+            messagebox.showerror("Insert Area", str(error))
             return
-        lon = area["longitude"]
-        lat = area["latitude"]
-        offset = 0.05
-        corners = [
-            (lon - offset, lat - offset),
-            (lon + offset, lat - offset),
-            (lon + offset, lat + offset),
-            (lon - offset, lat + offset),
-        ]
-        points = ",".join(f"({_fmt_coord(x)},{_fmt_coord(y)})" for x, y in corners)
-        text = f"0|0|0|AREA({points})"
-        self.sql_textbox.insert("insert", text)
-        Colorizer.highlight_syntax(self.sql_textbox, self.sql_textbox_theme)
+        number = list(self.areas_data).index(selected) + 1
+        name = query_edits.area_identifier(selected, number)
+        new_query, cursor, changed = query_edits.set_area(
+            self.query_text(), self._cursor_offset(), name, shape
+        )
+        self._apply_query_edit(new_query, cursor)
+        if not changed:
+            messagebox.showinfo(
+                "Insert Area",
+                f"Added the definition of '{name}'. Write AREA({name}) inside a "
+                "{gee:...} source to use it.",
+            )

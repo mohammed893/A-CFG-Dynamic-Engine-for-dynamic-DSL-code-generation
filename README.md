@@ -63,15 +63,18 @@ See **[`docs/LANGUAGE_GUIDE.md`](docs/LANGUAGE_GUIDE.md)** for the complete gram
 - **Local databases**: SQLite, MSSQL.
 - **Local flat files**: CSV, JSON, XML, Excel, HTML.
 - **Media / computer vision**: a folder of images (bird-pose detection from filenames, via OpenCV), or a video file (bird detection via a cascade classifier) — read-only sources.
-- **Remote**: Google Earth Engine — single-point or polygon (`AREA`) extraction, with **multiple datasets fetched concurrently** and auto-joined on their shared timestamp.
+- **Remote**: Google Earth Engine — single-point, polygon (`AREA`) or `CIRCLE` extraction, with areas definable once and reused by name, and with **multiple datasets fetched concurrently** and auto-joined on their shared timestamp.
 
 Every writable source (everything except the media/CV and GEE sources) can also be the target of `INSERT`, `UPDATE`, `DELETE`, or a `SELECT ... INTO`.
 
 ### GUI
 
 - **Themes**: dark mode and light mode.
-- **Tabs**: write and run several queries side by side.
-- **SQL editor**: syntax highlighting plus a context-aware **autocomplete engine** — keywords, data source types, columns, join/condition hints, as you type.
+- **Tabs**: write and run several queries side by side; rename and reorder them.
+- **Query files**: open, save and save-as (`.sql`), with a marker on unsaved tabs and a prompt before anything unsaved is closed.
+- **Keyboard shortcuts**: `Ctrl+O` open, `Ctrl+S` save, `Ctrl+Shift+S` save as, `Ctrl+T` new tab, `Ctrl+W` close tab; in the editor `Ctrl+A`, `Home`/`End`, `Ctrl+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo.
+- **SQL editor**: syntax highlighting. (A context-aware autocomplete engine exists in `app/etl/autoComplete`, but the editor does not use it yet.)
+- **Earth Engine helpers**: pick a satellite and put it into the query's `{gee:...}` source; load areas from a CSV (`name,longitude,latitude` — three or more rows with one name make a polygon) and insert one as a named circle or polygon.
 - **Generated Python view**: see (and edit) the exact `pandas` code your query compiles to before running it.
 - **Results table**: tabular view of the result, with sort, delete-column, and computed-column actions.
 - **Chart & map views**: switch between a results table, charts, or a map (for geospatial/GEE results) — both implemented as small registries, so adding a new chart or view type doesn't require editing existing dispatch code.
@@ -156,7 +159,7 @@ Charts via Pandas, Matplotlib, and Seaborn (line, scatter, bar, count plots, his
     │   │   ├── core.py             # extract/transform_select/join/join_multi/join_with_or/load
     │   │   ├── helpers.py          # Filtering, aggregation, GROUP/ORDER BY application
     │   │   ├── controllers.py      # compile_to_python(): the lex → parse → codegen pipeline
-    │   │   ├── autoComplete/       # Context-aware SQL autocomplete engine (used by the GUI editor)
+    │   │   ├── autoComplete/       # Context-aware SQL autocomplete engine (not yet used by the GUI editor)
     │   │   └── data/               # Per-source extractors/loaders
     │   │       ├── data_factories.py   # Registry mapping datasource type -> extractor/loader
     │   │       ├── local/               # database.py (SQLite/MSSQL), flat_data.py (CSV/JSON/XML/

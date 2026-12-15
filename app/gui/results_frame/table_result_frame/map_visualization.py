@@ -8,15 +8,14 @@ import logging
 import customtkinter as ctk
 import tkinter as tk
 from tkinter import messagebox
-import folium
-from folium import plugins
 import tempfile
 import os
-from typing import Optional, Dict, List, Tuple
+import re
+from typing import Optional
 import pandas as pd
-import numpy as np
-from datetime import datetime
 import webbrowser
+
+from app.gui.results_frame.table_result_frame import map_data
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +97,7 @@ class EmbeddedMapFrame(ctk.CTkFrame):
         # Update status
         self.status_label.configure(text="Map Ready! ✅")
         self.info_label.configure(
-            text="Your interactive heatmap is ready!\nClick below to view it in your browser"
+            text="Your interactive map is ready!\nClick below to view it in your browser"
         )
         
         # Show file info
@@ -128,13 +127,16 @@ class MapVisualizationWindow(ctk.CTkToplevel):
     Embedded map view with OpenStreetMap default.
     """
     
-    def __init__(self, parent, gee_metadata: Optional[Dict] = None, data: Optional[pd.DataFrame] = None):
+    def __init__(self, parent, gee_metadata=None, data: Optional[pd.DataFrame] = None):
         super().__init__(parent)
         
-        self.title("Google Earth Engine - Heatmap Visualization")
+        self.title("Google Earth Engine - Map")
         self.geometry("1400x900")
         
-        # Store metadata and data
+        # Store metadata and data. A query with several Earth Engine sources
+        # has one entry per source; the map is drawn around the first.
+        if isinstance(gee_metadata, list):
+            gee_metadata = gee_metadata[0] if gee_metadata else None
         self.gee_metadata = gee_metadata
         self.data = data
         
@@ -149,7 +151,7 @@ class MapVisualizationWindow(ctk.CTkToplevel):
         
         # Set window properties
         self.transient(parent)
-        self.grab_set()
+        self.after(50, self._grab)
         
         # Create UI
         self.create_widgets()
@@ -161,31 +163,24 @@ class MapVisualizationWindow(ctk.CTkToplevel):
         else:
             self.show_no_data_message()
     
+    def _grab(self):
+        # On Linux a window cannot grab input before it is on screen.
+        if not self.winfo_exists():
+            return
+        try:
+            self.grab_set()
+        except tk.TclError:
+            self.after(50, self._grab)
+
     def initialize_from_data(self):
         """Initialize from existing table data."""
-        try:
-            # Get available variables (numeric columns except date)
-            numeric_cols = self.data.select_dtypes(include=[np.number]).columns.tolist()
-            self.available_variables = numeric_cols
-            
-            # Get available dates
-            if 'date' in self.data.columns:
-                self.available_dates = self.data['date'].astype(str).tolist()
-            else:
-                # Generate day indices
-                self.available_dates = [f"Day {i+1}" for i in range(len(self.data))]
-            
-            # Set initial values
-            if self.available_variables:
-                self.current_variable = self.available_variables[0]
-            
-            if self.available_dates:
-                self.current_date = self.available_dates[len(self.available_dates) // 2]
-            
-        except Exception as e:
-            logger.exception("Error initializing map visualization data")
-            messagebox.showerror("Initialization Error", str(e))
-    
+        self.available_variables = map_data.variables(self.data)
+        self.available_dates = map_data.dates(self.data)
+        if self.available_variables:
+            self.current_variable = self.available_variables[0]
+        if self.available_dates:
+            self.current_date = self.available_dates[len(self.available_dates) // 2]
+
     def create_widgets(self):
         """Create UI widgets."""
         # Main container with two sections: controls (left) and map (right)
@@ -200,7 +195,7 @@ class MapVisualizationWindow(ctk.CTkToplevel):
         # Title
         title_label = ctk.CTkLabel(
             left_panel,
-            text="🌍 GEE Heatmap",
+            text="🌍 GEE Map",
             font=("Arial", 18, "bold")
         )
         title_label.pack(pady=10)
@@ -306,81 +301,83 @@ class MapVisualizationWindow(ctk.CTkToplevel):
     
     def generate_initial_map(self):
         """Generate the initial map."""
-        if not self.available_variables:
+        if not self.available_variables or not self.available_dates:
             self.show_no_data_message()
             return
-        
+
         # Populate dropdowns
         self.variable_dropdown.configure(values=self.available_variables)
         self.variable_dropdown.set(self.available_variables[0])
-        
-        # Setup slider
-        if self.available_dates:
-            self.date_slider.configure(from_=0, to=len(self.available_dates) - 1)
-            self.date_slider.set(len(self.available_dates) // 2)
-            self.update_date_label()
-        
+
+        # Setup slider. With a single date there is nothing to slide over (and
+        # CTkSlider divides by zero when from_ equals to).
+        count = len(self.available_dates)
+        if count > 1:
+            self.date_slider.configure(from_=0, to=count - 1, number_of_steps=count - 1)
+            self.date_slider.set(count // 2)
+        else:
+            self.date_slider.pack_forget()
+        self.current_date = self.available_dates[count // 2]
+        self.date_label.configure(text=self.current_date)
+
         # Display info
         self.display_info()
-        
+
         # Generate map
         self.update_map()
-    
+
     def update_date_label(self):
         """Update date label from slider."""
         if self.available_dates:
-            idx = int(self.date_slider.get())
+            idx = round(self.date_slider.get())
             idx = max(0, min(idx, len(self.available_dates) - 1))
             self.current_date = self.available_dates[idx]
-            
-            # Extract just the date part if it's a datetime string
-            date_display = str(self.current_date).split()[0]
-            self.date_label.configure(text=date_display)
-    
+            self.date_label.configure(text=self.current_date)
+
     def display_info(self):
         """Display current state information."""
         if not self.gee_metadata:
             return
-        
-        # Get current row data
-        row_data = self.get_current_row_data()
-        
+        meta = self.gee_metadata
+        if meta.get("radius"):
+            shape = f"Circle, radius {meta['radius']:g} m"
+        elif meta.get("is_area"):
+            shape = "Polygon area"
+        else:
+            shape = f"Point, sampled at {meta.get('scale') or 0:g} m"
+        rows = map_data.rows_for(self.data, self.current_date)
+
         info = f"""Query Information:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-🌍 Location:
-   Lat: {self.gee_metadata.get('latitude')}°
-   Lon: {self.gee_metadata.get('longitude')}°
+🌍 Centre:
+   Lat: {meta['latitude']:.5f}°
+   Lon: {meta['longitude']:.5f}°
 
-📏 {'Area (Polygon)' if self.gee_metadata.get('is_area') else f"Radius: {self.gee_metadata.get('scale')}m"}
+📏 {shape}
 
 📅 Date Range:
-   {self.gee_metadata.get('start_date')} to
-   {self.gee_metadata.get('end_date')}
+   {meta.get('start_date')} to
+   {meta.get('end_date')}
 
 🎯 Current Selection:
-   Date: {str(self.current_date).split()[0]}
+   Date: {self.current_date}
    Variable: {self.current_variable}
 
-📊 Values at this point:
+📊 Mean of {len(rows)} pixel(s) on this date:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 """
-        
-        if row_data is not None:
-            for var in self.available_variables:
-                if var in row_data:
-                    value = row_data[var]
-                    if pd.notna(value):
-                        info += f"   {var}: {value:.4f}\n"
-        else:
-            info += "   No data for selected date\n"
-        
-        info += "\n💡 Tip: Use slider to change date\n"
-        info += "        Select variable from dropdown"
-        
+        for var in self.available_variables:
+            value = rows[var].mean()
+            if pd.notna(value):
+                info += f"   {var}: {value:.4f}\n"
+
+        info += "\n💡 Tip: Use slider to change date,\n"
+        info += "        then press Update Map"
+
         self.info_text.delete("1.0", "end")
         self.info_text.insert("1.0", info)
-    
+
     def on_variable_changed(self, selected_var):
         """Handle variable change."""
         self.current_variable = selected_var
@@ -390,77 +387,6 @@ class MapVisualizationWindow(ctk.CTkToplevel):
         """Handle date slider change."""
         self.update_date_label()
         self.display_info()
-    
-    def get_current_row_data(self) -> Optional[pd.Series]:
-        """Get the row data for current date."""
-        try:
-            if 'date' in self.data.columns:
-                # Match by date
-                current_date_str = str(self.current_date).split()[0]
-                mask = self.data['date'].astype(str).str.startswith(current_date_str)
-                matching_rows = self.data[mask]
-                
-                if not matching_rows.empty:
-                    return matching_rows.iloc[0]
-            else:
-                # Match by index
-                idx = self.available_dates.index(self.current_date)
-                if 0 <= idx < len(self.data):
-                    return self.data.iloc[idx]
-            
-            return None
-        except Exception:
-            logger.exception("Error getting row data")
-            return None
-    
-    def generate_heatmap_data(self) -> List[Tuple[float, float, float]]:
-        """Generate heatmap points — circle or polygon depending on query type."""
-        lat = self.gee_metadata.get('latitude')
-        lon = self.gee_metadata.get('longitude')
-        scale = self.gee_metadata.get('scale')
-        is_area = self.gee_metadata.get('is_area', False)
-        coords = self.gee_metadata.get('coordinates', [])
-
-        row_data = self.get_current_row_data()
-        if row_data is None or self.current_variable not in row_data:
-            return []
-
-        center_value = row_data[self.current_variable]
-        if pd.isna(center_value):
-            return []
-
-        heatmap_data = []
-        num_points = 500
-
-        if is_area and len(coords) >= 3:
-            # Generate points inside the polygon bounding box
-            lons = [c[0] for c in coords]
-            lats = [c[1] for c in coords]
-            min_lon, max_lon = min(lons), max(lons)
-            min_lat, max_lat = min(lats), max(lats)
-
-            for _ in range(num_points):
-                point_lon = np.random.uniform(min_lon, max_lon)
-                point_lat = np.random.uniform(min_lat, max_lat)
-                noise = np.random.normal(0, 0.05)
-                point_value = center_value * (1 + noise)
-                heatmap_data.append((point_lat, point_lon, point_value))
-        else:
-            # Original circle logic
-            lat_offset = scale / 111320
-            lon_offset = scale / (111320 * np.cos(np.radians(lat)))
-
-            for i in range(num_points):
-                r = np.sqrt(np.random.random())
-                theta = np.random.random() * 2 * np.pi
-                point_lat = lat + r * lat_offset * np.cos(theta)
-                point_lon = lon + r * lon_offset * np.sin(theta)
-                noise = np.random.normal(0, 0.05)
-                distance_factor = 1 - (r * 0.3)
-                point_value = center_value * distance_factor * (1 + noise)
-                heatmap_data.append((point_lat, point_lon, point_value))
-
-        return heatmap_data
     
     def update_map(self):
         """Update the map with current settings."""
@@ -485,139 +411,20 @@ class MapVisualizationWindow(ctk.CTkToplevel):
     def generate_folium_map(self):
         """Generate Folium map using table data."""
         try:
-            lat = self.gee_metadata.get('latitude')
-            lon = self.gee_metadata.get('longitude')
-            scale = self.gee_metadata.get('scale')
-            
-            # Get current row data
-            row_data = self.get_current_row_data()
-            if row_data is None:
-                messagebox.showwarning("No Data", "No data available for selected date.")
-                return
-            
-            # Create map - OpenStreetMap only, no CartoDB
-            m = folium.Map(
-                location=[lat, lon],
-                zoom_start=14,
-                tiles="OpenStreetMap"
+            result = map_data.build_map(
+                self.data, self.gee_metadata, self.current_date, self.current_variable
             )
-            
-            # Generate heatmap data
-            heatmap_data = self.generate_heatmap_data()
-            
-            # Add heatmap
-            if heatmap_data:
-                plugins.HeatMap(
-                    heatmap_data,
-                    min_opacity=0.2,
-                    max_opacity=0.8,
-                    radius=25,
-                    blur=20,
-                    name=f'{self.current_variable} Heatmap'
-                ).add_to(m)
-            
-            # Get value for current variable
-            center_value = row_data[self.current_variable] if self.current_variable in row_data else None
-            center_value_str = f"{center_value:.4f}" if pd.notna(center_value) else "N/A"
-            
-            # Create popup with ALL variable values from table
-            popup_html = f"""
-            <div style="font-family: Arial; width: 300px; font-size: 13px;">
-                <h4 style="color: #2B7A0B; margin: 5px 0;">📍 Data Point</h4>
-                <hr>
-                <p><strong>Location:</strong> ({lat:.4f}°, {lon:.4f}°)</p>
-                <p><strong>Date:</strong> {str(self.current_date).split()[0]}</p>
-                <hr>
-                <h5 style="color: #2B7A0B;">Selected Variable:</h5>
-                <p style="background: #2B7A0B; color: white; padding: 5px; border-radius: 3px;">
-                <strong>{self.current_variable}:</strong> {center_value_str}
-                </p>
-                <hr>
-                <h5>All Variables (from table):</h5>
-            """
-            
-            for var in self.available_variables:
-                if var in row_data:
-                    value = row_data[var]
-                    value_str = f"{value:.4f}" if pd.notna(value) else "N/A"
-                    popup_html += f"<p><strong>{var}:</strong> {value_str}</p>"
-            
-            popup_html += "</div>"
-            
-            # Add center marker
-            tooltip_text = f"{self.current_variable}: {center_value_str}"
-            folium.Marker(
-                location=[lat, lon],
-                popup=folium.Popup(popup_html, max_width=350),
-                tooltip=tooltip_text,
-                icon=folium.Icon(color='red', icon='info-sign', prefix='glyphicon')
-            ).add_to(m)
-            
-            # Draw polygon or circle depending on query type
-            if self.gee_metadata.get('is_area') and self.gee_metadata.get('coordinates'):
-                coords = self.gee_metadata.get('coordinates')
-                # Convert [lon, lat] to [lat, lon] for folium
-                folium_coords = [[c[1], c[0]] for c in coords]
-                folium.Polygon(
-                    locations=folium_coords,
-                    color='#0066FF',
-                    fill=True,
-                    fillColor='#ADD8E6',
-                    fillOpacity=0.2,
-                    weight=2,
-                    popup="Study Area"
-                ).add_to(m)
-            else:
-                folium.Circle(
-                    location=[lat, lon],
-                    radius=scale,
-                    color='#0066FF',
-                    fill=True,
-                    fillColor='#ADD8E6',
-                    fillOpacity=0.2,
-                    weight=2,
-                    popup=f"Collection Radius: {scale}m"
-                ).add_to(m)
-            
-            # Add legend
-            center_value_legend = f"{center_value:.4f}" if pd.notna(center_value) else "N/A"
-            legend_html = f"""
-            <div style="position: fixed; top: 10px; right: 10px; width: 250px;
-                        background-color: white; border: 2px solid grey; z-index: 9999;
-                        padding: 10px; border-radius: 5px; font-size: 12px;">
-                <h4 style="margin: 0 0 10px 0;">📊 Current View</h4>
-                <p><strong>Variable:</strong> {self.current_variable}</p>
-                <p><strong>Date:</strong> {str(self.current_date).split()[0]}</p>
-                <p><strong>Value:</strong> {center_value_legend}</p>
-                <p><strong>Heatmap Points:</strong> {len(heatmap_data)}</p>
-                <hr>
-                <p style="font-size: 10px; color: #666;">
-                ✓ Data from table<br>
-                ✓ {scale}m radius<br>
-                ✓ Hover marker for details
-                </p>
-            </div>
-            """
-            m.get_root().html.add_child(folium.Element(legend_html))
-            
-            # Add fullscreen
-            plugins.Fullscreen().add_to(m)
-            
-            # Save map
-            temp_dir = tempfile.gettempdir()
-            self.map_file_path = os.path.join(
-                temp_dir,
-                f"gee_map_{self.current_date}_{self.current_variable}.html"
-            )
-            m.save(self.map_file_path)
-            
+            name = re.sub(r"[^\w.-]+", "_", f"{self.current_date}_{self.current_variable}")
+            self.map_file_path = os.path.join(tempfile.gettempdir(), f"gee_map_{name}.html")
+            result.save(self.map_file_path)
+
             # Load in embedded viewer
             self.map_viewer.load_html(self.map_file_path)
-            
+
         except Exception:
             logger.exception("Error generating map")
             raise
-    
+
     def destroy(self):
         """Clean up and close."""
         if self.map_file_path and os.path.exists(self.map_file_path):
