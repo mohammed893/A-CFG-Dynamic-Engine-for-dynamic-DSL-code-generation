@@ -36,6 +36,7 @@ from app.gui.vertical_tab_view.query_format import format_query
 from app.gui.vertical_tab_view.query_files import read_text_file, write_query_file
 from app.gui.vertical_tab_view.gee_metadata import extract_gee_metadata
 from app.gui.vertical_tab_view import query_edits
+from app.gui.vertical_tab_view.completion_popup import EditorCompletion
 from app.core.gee_path import Circle, Polygon
 from tkinter import filedialog, messagebox
 import csv
@@ -175,6 +176,9 @@ class TabContent(BaseFrame):
         self._syntax_highlight_after_id = None
         self.sql_textbox.bind("<KeyRelease>", self._on_sql_textbox_key_release)
         install_editor_shortcuts(
+            self.sql_textbox, on_change=self._apply_syntax_highlight
+        )
+        self.completion = EditorCompletion(
             self.sql_textbox, on_change=self._apply_syntax_highlight
         )
         self.sql_textbox.bind("<<Modified>>", self._on_text_modified)
