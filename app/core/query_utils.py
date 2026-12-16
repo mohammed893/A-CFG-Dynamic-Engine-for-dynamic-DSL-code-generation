@@ -70,6 +70,16 @@ _ARITH_OP_WORDS = {
 }
 
 
+_ARITH_PRECEDENCE = {"+": 1, "-": 1, "*": 2, "/": 2, "%": 2}
+
+
+def _needs_group(child, parent_op: str, is_right: bool) -> bool:
+    if not isinstance(child, dict):
+        return False
+    below = _ARITH_PRECEDENCE[child["type"]] - _ARITH_PRECEDENCE[parent_op]
+    return below < 0 or (below == 0 and is_right)
+
+
 def parse_datasource(raw: str) -> tuple:
     """Split a {type:path} datasource literal's content - already stripped
     of its surrounding braces by the lexer's t_DATASOURCE, but nothing
@@ -106,9 +116,17 @@ def _arith_expr_display_name(expr) -> str:
     avoids the two ever silently drifting apart.
     """
     if isinstance(expr, dict):
+        op = expr["type"]
         left = _arith_expr_display_name(expr["left"])
         right = _arith_expr_display_name(expr["right"])
-        return f"{left}_{_ARITH_OP_WORDS[expr['type']]}_{right}"
+        # Parentheses are not kept in the tree, so a group that binds
+        # differently from plain left-to-right precedence is marked in the
+        # name: "(a + b) * c" must not be called the same as "a + b * c".
+        if _needs_group(expr["left"], op, is_right=False):
+            left = f"open_{left}_close"
+        if _needs_group(expr["right"], op, is_right=True):
+            right = f"open_{right}_close"
+        return f"{left}_{_ARITH_OP_WORDS[op]}_{right}"
     if isinstance(expr, str):
         # A bare column name, a "[N]" positional index, or a quoted string
         # literal - stringify whatever it is into something name-safe.
