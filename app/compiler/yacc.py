@@ -906,7 +906,8 @@ def p_exp(p):
     """exp : column
     | STRING
     | NUMBER
-    | arith_expr"""
+    | arith_expr
+    | arith_paren"""
 
     p[0] = p[1]
 
@@ -926,13 +927,7 @@ def p_exp(p):
 #
 # Scope deliberately left out of this pass (see the Language Guide's Known
 # Issues section for the up to date list):
-#   - Parenthesized arithmetic sub-expressions, e.g. "(price + 1) * 2".
-#     WHERE already has `conditions : LPAREN conditions RPAREN`; adding a
-#     second LPAREN-starting alternative for a parenthesized arithmetic
-#     operand risks real grammar ambiguity between the two at the position
-#     right after WHERE's opening LPAREN. None of the known issue's own
-#     examples need parens to get the right precedence, so it's left out
-#     rather than risked.
+#   - (Parenthesized arithmetic was added later: see p_arith_paren.)
 #   - General column aliasing in SELECT ("SELECT price AS p"). Only an
 #     arithmetic expression may take an "AS alias" (see columns_base below)
 #     - just enough new syntax to name a *computed* column, not a general
@@ -1038,8 +1033,22 @@ def p_exp(p):
 
 def p_arith_factor(p):
     """arith_factor : column
-    | NUMBER"""
+    | NUMBER
+    | arith_paren"""
     p[0] = p[1]
+
+
+def p_arith_paren(p):
+    """arith_paren : LPAREN arith_expr RPAREN
+    | LPAREN arith_paren RPAREN"""
+    # Parenthesised arithmetic: "(a - b) / (a + b)", "price * (1 + tax)".
+    # The tree already records the grouping, so the parentheses leave no
+    # trace in it. A parenthesised group may be an operand (arith_factor)
+    # or, on its own, a whole select item / GROUP BY item / operand of a
+    # comparison - those three alternatives are listed where they are used,
+    # not through arith_expr, because arith_expr -> arith_paren would clash
+    # with "(a + b) + c" (is the group a finished expression or an operand?).
+    p[0] = p[2]
 
 
 def p_arith_term_ge1_base(p):
@@ -1155,8 +1164,14 @@ def p_columns_computed_named(p):
     p[0] = [("__expr__", p[1], p[3])]
 
 
+def p_columns_computed_paren_named(p):
+    """columns : arith_paren AS SIMPLE_COLNAME"""
+    p[0] = [("__expr__", p[1], p[3])]
+
+
 def p_columns_computed_unnamed(p):
-    """columns : arith_expr"""
+    """columns : arith_expr
+    | arith_paren"""
     # The known issue's own examples ("price * 2", "age + 1") show no "AS
     # alias" at all, so a bare computed column (no explicit name) is
     # supported too, auto-named the same way aggregation_function already
@@ -1243,7 +1258,8 @@ def p_group_columns_base(p):
 
 
 def p_group_columns_computed(p):
-    """group_columns : arith_expr"""
+    """group_columns : arith_expr
+    | arith_paren"""
     # Known-issue fix (#8): GROUP BY an arithmetic expression (e.g.
     # "GROUP BY price * 2"). Left as a bare dict tree here, same
     # representation WHERE/SELECT already use - app.etl.core.transform_select
@@ -1300,7 +1316,8 @@ def p_custom_column(p):
 
 
 def p_custom_column_computed(p):
-    """custom_column : arith_expr"""
+    """custom_column : arith_expr
+    | arith_paren"""
     # Known-issue fix (#8, ORDER BY clause): "ORDER BY price * quantity".
     # Safe to add alongside the plain-column alternatives above with no new
     # ambiguity, for the same reason as columns_computed_unnamed/

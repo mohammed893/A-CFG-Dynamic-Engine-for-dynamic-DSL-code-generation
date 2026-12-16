@@ -411,10 +411,17 @@ SELECT price * quantity AS line_total FROM {csv:/data/orders.csv};
 
 or leave it unnamed, in which case it gets an automatic, readable name
 derived from the expression itself (e.g. `price * 2` becomes a column named
-along the lines of `price_times_2`):
+along the lines of `price_times_2`, and `(a + b) * c` becomes
+`open_a_plus_b_close_times_c`):
 
 ```sql
 SELECT price * 2 FROM {csv:/data/orders.csv};
+```
+
+Parentheses may group anywhere, including at the very start of an item:
+
+```sql
+SELECT (B8 - B4) / (B8 + B4) AS ndvi FROM {csv:/data/bands.csv};
 ```
 
 ---
