@@ -1,3 +1,5 @@
+import re
+
 from ply.lex import TOKEN
 
 from app.core.errors import LexerError
@@ -95,6 +97,12 @@ tokens = [
     "PATTERN",
     "AGGREGATION_FUNCTION",
     "DOT",
+    # Statement-start keywords of the model commands (see the region above
+    # t_SIMPLE_COLNAME). Not in `reserved` on purpose: they are only ever
+    # produced for the first word of a query.
+    "TRAIN",
+    "TEST",
+    "PREDICT",
 ] + reserved
 
 # Regular expression rules for simple tokens
@@ -332,8 +340,36 @@ def t_ON(t):
 # endregion
 
 
+# region TRAIN / TEST / PREDICT: keywords only as the first word of a query
+#
+# "test", "train" and "predict" are ordinary words that real tables have
+# columns called, so unlike SELECT/FROM/... they cannot be reserved
+# everywhere - making them reserved would stop "SELECT test FROM ..." from
+# parsing, the same trap the \b fix above removed for "selected"/"description".
+# They are only meaningful as the very first word of a statement (the model
+# commands are standalone statements, never part of a SELECT), and a column
+# name can never be in that position, so the identifier rule below retypes
+# one of them only when nothing but whitespace and comments comes before it.
+# Everywhere else the word stays a plain SIMPLE_COLNAME. The other words of
+# those statements (MODEL, TARGET, FEATURES, USING, TYPE, TEST_SIZE) are not
+# keywords at all; app.compiler.yacc recognises them by their text, the same
+# way it recognises AREA and CIRCLE.
+_MODEL_STATEMENT_KEYWORDS = {"train": "TRAIN", "test": "TEST", "predict": "PREDICT"}
+_COMMENT = re.compile(r"/\*([^*]|\*(?!/))*\*/")
+
+
+def _is_first_word(text, position):
+    return not _COMMENT.sub("", text[:position]).strip()
+
+
+# endregion
+
+
 @TOKEN(simple_identifier)
 def t_SIMPLE_COLNAME(t):
+    keyword = _MODEL_STATEMENT_KEYWORDS.get(t.value.lower())
+    if keyword and _is_first_word(t.lexer.lexdata, t.lexpos):
+        t.type = keyword
     return t
 
 

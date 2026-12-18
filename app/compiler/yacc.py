@@ -7,6 +7,7 @@ from app.compiler.ast_nodes import (
     OrderByParameter,
     SortingWay,
 )
+from app.compiler.ml_codegen import MLCodegenError, build_ml_code
 from app.core.errors import ParserError
 from app.etl.helpers import is_coordinate_like_column, _arith_expr_display_name
 from app.core.query_utils import parse_datasource
@@ -100,7 +101,8 @@ def p_start(p):
     """start : area_definitions select
     | insert
     | update
-    | delete"""
+    | delete
+    | ml_statement"""
     p[0] = p[len(p) - 1]
 
 
@@ -847,6 +849,93 @@ def p_delete(p):
         f"    remaining_data = extracted_data.iloc[0:0]\n"  # no WHERE - delete every row
         f"etl.load(remaining_data, '{file_type}', '{file_path}', mode='overwrite')\n"
     )
+
+
+###########################
+# ==== MODEL STATEMENTS ====
+###########################
+
+# TRAIN MODEL name ON {src} TARGET col [FEATURES a, b] [USING algo]
+#                           [TYPE kind] [TEST_SIZE n] [WHERE ...];
+# TEST MODEL name ON {src} [WHERE ...];
+# PREDICT MODEL name ON {src} [INTO {dst}] [WHERE ...];
+#
+# TRAIN/TEST/PREDICT arrive as their own tokens (see lex.py: only as the
+# first word of a query). MODEL, TARGET, FEATURES, USING, TYPE and TEST_SIZE
+# are NOT tokens - they come through as ordinary identifiers, so columns
+# called "target" or "type" keep working elsewhere - and are recognised here
+# by their text, like AREA/CIRCLE above. The options therefore parse as a
+# generic "word value[, value...]" list (ml_options) that ml_codegen then
+# validates per statement, which keeps the grammar free of conflicts with
+# the SELECT rules.
+#
+# The generated script is standalone (pandas + scikit-learn only); see
+# app/compiler/ml_codegen.py for why.
+
+
+def p_ml_statement(p):
+    "ml_statement : ml_verb SIMPLE_COLNAME SIMPLE_COLNAME ON DATASOURCE ml_options where SIMICOLON"
+    if p[2].lower() != "model":
+        raise _syntax_error(
+            f"Syntax error at '{p[2]}': expected MODEL, e.g. {p[1].upper()} MODEL name ON {{csv:file.csv}};",
+            p,
+            2,
+        )
+    try:
+        p[0] = build_ml_code(
+            p[1], p[3], parse_datasource(str(p[5])), p[6], p[7]
+        )
+    except MLCodegenError as error:
+        raise _syntax_error(str(error), p, 2)
+
+
+def p_ml_verb(p):
+    """ml_verb : TRAIN
+    | TEST
+    | PREDICT"""
+    p[0] = p[1].lower()
+
+
+def p_ml_options(p):
+    "ml_options : ml_options ml_option"
+    p[0] = p[1] + [p[2]]
+
+
+def p_ml_options_empty(p):
+    "ml_options : empty"
+    p[0] = []
+
+
+def p_ml_option(p):
+    "ml_option : SIMPLE_COLNAME ml_values"
+    p[0] = (p[1].lower(), p[2])
+
+
+def p_ml_option_into(p):
+    "ml_option : INTO DATASOURCE"
+    p[0] = ("into", parse_datasource(str(p[2])))
+
+
+def p_ml_values(p):
+    """ml_values : ml_value
+    | ml_values COMMA ml_value"""
+    p[0] = [p[1]] if len(p) == 2 else p[1] + [p[3]]
+
+
+def p_ml_value(p):
+    """ml_value : SIMPLE_COLNAME
+    | AGGREGATION_FUNCTION
+    | BRACKETED_COLNAME
+    | NUMBER"""
+    value = p[1]
+    if p.slice[1].type == "AGGREGATION_FUNCTION":
+        # A column can be called "size" or "count"; the lexer lower-cases
+        # these tokens, so take the text back from the query as written.
+        start = p.lexpos(1)
+        value = p.lexer.lexdata[start : start + len(value)]
+    elif isinstance(value, str) and value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    p[0] = value
 
 
 ##########################
