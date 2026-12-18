@@ -71,7 +71,22 @@ _GEE_BANDS = {
     "CHIRPS": "CHIRPS",
 }
 
-_STATEMENT_STARTS = ["SELECT", "INSERT INTO", "UPDATE", "DELETE FROM", "AREA"]
+_STATEMENT_STARTS = [
+    "SELECT",
+    "INSERT INTO",
+    "UPDATE",
+    "DELETE FROM",
+    "AREA",
+    "TRAIN MODEL",
+    "TEST MODEL",
+    "PREDICT MODEL",
+]
+_MODEL_OPTIONS = {
+    "TRAIN": ["TARGET", "FEATURES", "USING", "TYPE", "TEST_SIZE", "WHERE"],
+    "TEST": ["WHERE"],
+    "PREDICT": ["INTO", "WHERE"],
+}
+_ALGORITHMS = ["random_forest", "decision_tree", "knn", "linear", "logistic"]
 _JOINS = ["INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL OUTER JOIN"]
 _TAIL_CLAUSES = ["ORDER BY", "LIMIT", "TAIL"]
 
@@ -236,6 +251,11 @@ def _in_query(query, masked, cursor):
     upper = [t.upper() for t in tokens]
     last = upper[-1] if upper else ""
 
+    # TRAIN/TEST/PREDICT MODEL name ON {source} options ... (a WHERE hands over
+    # to the ordinary condition completion below)
+    if upper and upper[0] in _MODEL_OPTIONS and "WHERE" not in upper:
+        return start, _in_model_statement(query, upper)
+
     clauses = ("SELECT", "FROM", "INTO", "WHERE", "GROUP", "ORDER", "LIMIT", "TAIL",
                "JOIN", "ON", "UPDATE", "SET", "DELETE", "INSERT", "VALUES", "AREA")
     at = max((i for i, t in enumerate(upper) if t in clauses), default=None)
@@ -318,6 +338,25 @@ def _in_query(query, masked, cursor):
     if clause == "INSERT":
         return start, _keywords("INTO")
     return start, []
+
+
+def _in_model_statement(query, upper):
+    verb, last = upper[0], upper[-1]
+    if len(upper) == 1:
+        return _keywords("MODEL")
+    if len(upper) == 3:  # verb MODEL name
+        return _keywords("ON")
+    if last in ("ON", "INTO"):
+        return _sources()
+    if last in ("TARGET", "FEATURES", ","):
+        return _columns(query)
+    if last == "USING":
+        return [Completion(name, name, "keyword") for name in _ALGORITHMS]
+    if last == "TYPE":
+        return _keywords("classification", "regression")
+    if "\x01" in upper:
+        return _keywords(*_MODEL_OPTIONS[verb])
+    return []
 
 
 def _last_index(items, values):

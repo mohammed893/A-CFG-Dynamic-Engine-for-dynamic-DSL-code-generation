@@ -25,7 +25,10 @@ def people(tmp_path):
 
 
 def test_statement_start():
-    assert suggest("")[1] == ["SELECT", "INSERT INTO", "UPDATE", "DELETE FROM", "AREA"]
+    assert suggest("")[1] == [
+        "SELECT", "INSERT INTO", "UPDATE", "DELETE FROM", "AREA",
+        "TRAIN MODEL", "TEST MODEL", "PREDICT MODEL",
+    ]
     assert suggest("se") == ("se", ["SELECT"])
     assert suggest("select * from {csv:a.csv};\nde") == ("de", ["DELETE FROM"])
 
@@ -108,7 +111,9 @@ def test_every_keyword_offered_is_one_the_language_has(people):
     for prefix in prefixes:
         for item in complete(prefix, len(prefix))[1]:
             if item.kind == "keyword":
-                assert set(item.text.split()) <= set(reserved) | {"AREA"}, item.text
+                # AREA and the model statements (TRAIN/TEST/PREDICT MODEL) are keywords
+                    # of the language without being lexer reserved words.
+                    assert set(item.text.split()) <= set(reserved) | {"AREA", "TRAIN", "TEST", "PREDICT", "MODEL"}, item.text
             if item.kind == "function":
                 assert item.text.rstrip("(") in agg_functions
 
@@ -134,3 +139,21 @@ def test_accepting_suggestions_builds_a_query_that_compiles(people, steps):
             query = query[:start] + items[0].text
     result = compile_to_python(query)
     assert result.is_success(), (query, result)
+
+
+def test_model_statements_are_completed_step_by_step(tmp_path):
+    path = tmp_path / "readings.csv"
+    path.write_text("temperature,pressure\n1,2\n", encoding="utf-8")
+    source = f"{{csv:{path}}} "
+    assert suggest("TRAIN ")[1] == ["MODEL"]
+    assert suggest("TRAIN MODEL m ")[1] == ["ON"]
+    assert "{csv:" in suggest("TRAIN MODEL m ON ")[1]
+    train = "TRAIN MODEL m ON " + source
+    assert suggest(train)[1] == ["TARGET", "FEATURES", "USING", "TYPE", "TEST_SIZE", "WHERE"]
+    assert suggest("PREDICT MODEL m ON " + source)[1] == ["INTO", "WHERE"]
+    assert suggest("TEST MODEL m ON " + source)[1] == ["WHERE"]
+    assert suggest(train + "TARGET ")[1] == ["temperature", "pressure"]
+    assert suggest(train + "USING ")[1] == ["random_forest", "decision_tree", "knn", "linear", "logistic"]
+    assert suggest(train + "TYPE ")[1] == ["classification", "regression"]
+    # after WHERE the ordinary condition completion takes over
+    assert suggest(train + "TARGET temperature WHERE ")[1][:2] == ["temperature", "pressure"]
