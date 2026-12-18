@@ -55,6 +55,7 @@ A single SQL-like syntax covers:
 - **Arithmetic & computed columns** — `+ - * / %` anywhere a column can go, with optional `AS alias`.
 - **`GROUP BY` / `ORDER BY` / `LIMIT` / `TAIL`**.
 - **`INSERT INTO ... VALUES`**, **`UPDATE ... SET ... WHERE`**, **`DELETE FROM ... WHERE`** — writing back to any supported destination.
+- **`TRAIN MODEL` / `TEST MODEL` / `PREDICT MODEL`** - train a scikit-learn model on a data source, score it on labelled data, and predict on new rows. The generated Python is standalone (pandas + scikit-learn + joblib, no QueryFlow import), so you can copy it out of the Python view and run it anywhere; executing in the app runs it locally. See the [guide](docs/LANGUAGE_GUIDE.md#train--test--predict-model) and the worked examples (satellite data included) in [`docs/ML_COMMANDS.md`](docs/ML_COMMANDS.md).
 
 See **[`docs/LANGUAGE_GUIDE.md`](docs/LANGUAGE_GUIDE.md)** for the complete grammar, every data source's exact syntax, and the non-obvious details (e.g. string literals are double-quoted, `LIKE` is a regex, aggregation results are auto-named).
 
@@ -152,7 +153,7 @@ Charts via Pandas, Matplotlib, and Seaborn (line, scatter, bar, count plots, his
     ├── docs/
     │   └── LANGUAGE_GUIDE.md       # Full DSL/query-language reference
     ├── app/
-    │   ├── compiler/               # Lexer (lex.py) + parser/codegen (yacc.py) + AST node types
+    │   ├── compiler/               # Lexer (lex.py), parser/codegen (yacc.py), AST nodes, ml_codegen.py (TRAIN/TEST/PREDICT scripts)
     │   ├── core/                   # Cross-cutting: typed errors, Result monad, logging config,
     │   │                           # shared query utilities (e.g. coordinate-column detection)
     │   ├── etl/                    # Query execution engine

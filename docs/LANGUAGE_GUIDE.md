@@ -43,8 +43,9 @@ engine's internals (how the compiler or GUI are built) — see the main
 5. [INSERT](#insert)
 6. [UPDATE](#update)
 7. [DELETE](#delete)
-8. [Gotchas & non-obvious behavior](#gotchas--non-obvious-behavior)
-9. [Worked examples](#worked-examples)
+8. [TRAIN / TEST / PREDICT MODEL](#train--test--predict-model)
+9. [Gotchas & non-obvious behavior](#gotchas--non-obvious-behavior)
+10. [Worked examples](#worked-examples)
 
 ---
 
@@ -472,6 +473,77 @@ trailing `;` is optional.
 ```sql
 DELETE FROM {csv:/data/orders.csv} WHERE status = "cancelled"
 ```
+
+---
+
+## TRAIN / TEST / PREDICT MODEL
+
+Three statements that train a machine-learning model on a data source, score
+it, and use it. Each compiles to a **standalone** Python script (pandas,
+scikit-learn and joblib only, no QueryFlow import), so the code in the
+Python view can be copied and run on any machine with those packages.
+Executing the query in the app runs that same script locally.
+Worked examples, including satellite data from Earth Engine, are in
+[`ML_COMMANDS.md`](ML_COMMANDS.md).
+
+```
+TRAIN   MODEL <name> ON <datasource> TARGET <column>
+        [FEATURES <column>, ...] [USING <algorithm>] [TYPE <kind>]
+        [TEST_SIZE <fraction>] [WHERE <condition>];
+TEST    MODEL <name> ON <datasource> [WHERE <condition>];
+PREDICT MODEL <name> ON <datasource> [INTO <datasource>] [WHERE <condition>];
+```
+
+```sql
+TRAIN MODEL churn ON {csv:/data/hotels.csv} TARGET is_canceled
+      FEATURES lead_time, adr, hotel USING random_forest WHERE adr > 0;
+
+TEST MODEL churn ON {csv:/data/hotels_2024.csv};
+
+PREDICT MODEL churn ON {csv:/data/new_bookings.csv} INTO {csv:/data/scored.csv};
+```
+
+**TRAIN** fits the model on the rows `WHERE` keeps, saves it to
+`models/<name>.joblib` (relative to the folder the script runs in; training
+again under the same name replaces it), and returns a `metric`/`value` table:
+algorithm, task, row counts and the scores on the held-out rows.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `TARGET` | Column to predict (required). Rows where it is empty are ignored. | |
+| `FEATURES` | Columns the model learns from. May not include `TARGET`. | every other column |
+| `USING` | `random_forest`, `decision_tree`, `knn`, `linear` (regression only) or `logistic` (classification only) | `random_forest` |
+| `TYPE` | `classification` or `regression` | inferred: text, boolean, or integer columns with at most 10 distinct values are classification, anything else regression |
+| `TEST_SIZE` | Fraction of rows held back for scoring, from 0 up to (not including) 1. `0` trains and scores on all rows. | `0.2` |
+
+Missing numbers are replaced by the column median and missing text by the
+most common value; text columns are one-hot encoded and a category not seen
+in training is ignored at prediction time. The random split uses a fixed seed,
+so the same data gives the same scores.
+
+**TEST** loads the saved model and scores it on a labelled data source (one
+that has the `TARGET` column the model was trained on): `accuracy`,
+`precision`, `recall`, `f1` (weighted) for classification, `r2`, `mae`,
+`rmse` for regression.
+
+**PREDICT** returns the input rows with a `predicted_<target>` column added.
+`INTO` also writes that table to a destination (files are overwritten;
+a `sqlite` table is appended to, as for `SELECT ... INTO`). The data does not
+need the `TARGET` column, only the `FEATURES` the model was trained on.
+
+Data sources: `csv`, `excel`, `json`, `xml`, `html` and `sqlite`. MSSQL, Earth
+Engine and the image/video sources are not supported here.
+
+Notes:
+
+- `TRAIN`, `TEST` and `PREDICT` are keywords only as the first word of a
+  query, so `SELECT test FROM ...` still works. `MODEL`, `TARGET`, `FEATURES`,
+  `USING`, `TYPE` and `TEST_SIZE` are not reserved at all.
+- A column called like an aggregation function (`size`, `count`) can be
+  written plainly in `TARGET`/`FEATURES`; in a `WHERE` it needs brackets, as
+  everywhere else: `WHERE [size] > 30`.
+- Only load `.joblib` files you trained yourself: joblib can run code when it
+  loads a file.
 
 ---
 
